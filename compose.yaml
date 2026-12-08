@@ -20,6 +20,9 @@ services:
       GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
       GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
       GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-}
+      # Call recording playback (call-recording.service.ts). API only, not the worker.
+      VOICE_API_URL: ${VOICE_API_URL:-}
+      REVENUEOS_API_KEY: ${REVENUEOS_API_KEY:-}
     restart: unless-stopped
     # Reachable by the RevenueOS platform as "crm-backend" on the shared network, so the platform
     # can serve /crm-api through itself (one origin, one login).
