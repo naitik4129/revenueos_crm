@@ -62,6 +62,7 @@ export function useContactDetail(id: string) {
     deals: useQuery(opts("deals", (s) => backend.contacts.deals(id, { limit: 50 }, s))),
     calls: useQuery(opts("calls", (s) => backend.contacts.calls(id, s))),
     emails: useQuery(opts("emails", (s) => backend.contacts.emailActivities(id, s))),
+    whatsapp: useQuery(opts("whatsapp", (s) => backend.contacts.whatsappActivities(id, s))),
     timeline: useQuery(opts("timeline", (s) => backend.contacts.timeline(id, { limit: 100 }, s))),
     notes: useQuery(opts("notes", (s) => backend.contacts.notes(id, s))),
     channels: useQuery(opts("channels", (s) => backend.contacts.contactability(id, s))),

@@ -35,9 +35,11 @@ import {
 import { getDealOr404, updateDeal } from "./deals.service.js";
 import { cancelOpenTasksForDeal, createTask } from "./tasks.service.js";
 import { addTimelineEvent, BRAIN_ACTOR } from "./timeline.service.js";
+import * as wa from "./whatsapp-feed.service.js";
 
-/** In run order: people link to companies; calls and emails find their contacts; outcomes land on sent emails. */
-export const FEEDS = ["companies", "people", "calls", "emails", "email_outcomes"] as const;
+/** In run order: people link to companies; calls and emails find their contacts; outcomes land on sent emails;
+ * WhatsApp replies and opt-outs land on the WhatsApp messages they answer. */
+export const FEEDS = ["companies", "people", "calls", "emails", "email_outcomes", "whatsapp_messages", "whatsapp_inbound", "whatsapp_opt_outs"] as const;
 export type Feed = (typeof FEEDS)[number];
 
 /** Pages a single run may take per workspace and feed; the next run carries on from the bookmark. */
@@ -62,6 +64,7 @@ export async function feedWorkspaces(db: Queryable = pool): Promise<FeedWorkspac
 
 type Row = Record<string, unknown> & { id: string; cursor_at: string };
 const str = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
+const iso = (v: unknown) => (v === null || v === undefined ? null : v instanceof Date ? v.toISOString() : new Date(String(v)).toISOString());
 
 /** How one view becomes brain intake items: the same schema, set-based handler and per-item fallback as its /brain/v1 route. */
 interface FeedSpec<T> {
@@ -73,7 +76,8 @@ interface FeedSpec<T> {
   toItem: (row: Row) => unknown;
   toItems?: (row: Row) => unknown[];
   handle: (db: Queryable, workspaceId: string, item: T) => Promise<ItemOutcome>;
-  bulk: BulkHandler<T>;
+  /** Set-based write of a page; without one each item gets its own transaction (fine at WhatsApp volumes). */
+  bulk?: BulkHandler<T>;
   /** Rows not to write yet (e.g. a call still in progress); the bookmark still moves past them. */
   skip?: (row: Row) => boolean;
   /** After a page is written: what follows from each written row. Returns the rows that failed here. */
@@ -198,6 +202,46 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
     }),
     handle: upsertEmailEvent,
     bulk: bulk.bulkEmailEvents,
+  }),
+  // WhatsApp tool (migration 025): what we sent, with its ticks; read again whenever a tick arrives.
+  whatsapp_messages: spec<z.infer<typeof wa.waSentItem>>({
+    view: "brain_feed_whatsapp_messages",
+    columns: "campaign_ref, campaign_name, phone, contact_name, message_text, status, sent_at, delivered_at, read_at",
+    schema: wa.waSentItem,
+    toItem: (r) => ({
+      externalId: String(r.id),
+      phone: str(r.phone),
+      contactName: str(r.contact_name),
+      body: str(r.message_text),
+      campaignRef: str(r.campaign_ref),
+      campaignName: str(r.campaign_name),
+      status: str(r.status),
+      sentAt: iso(r.sent_at),
+      deliveredAt: iso(r.delivered_at),
+      readAt: iso(r.read_at),
+    }),
+    handle: wa.upsertWhatsAppSent,
+  }),
+  // Replies linked to one of our sends (the view leaves the rest out); on that send's contact.
+  whatsapp_inbound: spec<z.infer<typeof wa.waReplyItem>>({
+    view: "brain_feed_whatsapp_inbound",
+    columns: "inbound_text, is_stop, received_at, reply_to_id",
+    schema: wa.waReplyItem,
+    toItem: (r) => ({
+      externalId: String(r.id),
+      replyToId: str(r.reply_to_id),
+      body: str(r.inbound_text),
+      isStop: r.is_stop === true,
+      receivedAt: iso(r.received_at),
+    }),
+    handle: wa.upsertWhatsAppReply,
+  }),
+  whatsapp_opt_outs: spec<z.infer<typeof wa.waOptOutItem>>({
+    view: "brain_feed_whatsapp_opt_outs",
+    columns: "phone, reply_to_id",
+    schema: wa.waOptOutItem,
+    toItem: (r) => ({ externalId: String(r.id), replyToId: str(r.reply_to_id), phone: str(r.phone) }),
+    handle: wa.upsertWhatsAppOptOut,
   }),
 };
 

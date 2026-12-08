@@ -290,6 +290,22 @@ export interface EmailActivity {
   unsubscribedAt?: string;
 }
 
+/** One WhatsApp message with a contact (WhatsApp tool campaigns): ours with its ticks, or a reply. */
+export interface WhatsAppActivity {
+  id: string;
+  direction: "outbound" | "inbound";
+  /** A reply: the message of ours it answers. */
+  replyToId?: string;
+  campaignName?: string;
+  body?: string;
+  /** Ours only. */
+  status?: "sent" | "delivered" | "read";
+  at: string;
+  deliveredAt?: string;
+  readAt?: string;
+  isStop: boolean;
+}
+
 export interface CrmTimelineEvent {
   id: string;
   companyId?: string;

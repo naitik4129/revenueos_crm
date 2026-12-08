@@ -10,6 +10,7 @@ import { contactToDto } from "../services/contacts.service.js";
 import { listDeals } from "../services/deals.service.js";
 import { listTimeline } from "../services/timeline.service.js";
 import { listCallsForContact, listEmailActivities, logCall } from "../services/calls.service.js";
+import { listWhatsAppActivities } from "../services/whatsapp-feed.service.js";
 import { fetchCallRecording } from "../services/call-recording.service.js";
 import { listTasks } from "../services/tasks.service.js";
 import { companyToDto, getCompanyOr404 } from "../services/companies.service.js";
@@ -297,6 +298,13 @@ contactsRouter.get(
     const callId = parseId(req.params.callId, "Call");
     const audio = await fetchCallRecording(pool, req.workspaceId!, id(req), callId);
     res.set({ "Content-Type": audio.contentType, "Cache-Control": "private, no-store" }).send(audio.body);
+  }),
+);
+
+contactsRouter.get(
+  "/:id/whatsapp-activities",
+  asyncHandler(async (req, res) => {
+    res.json({ data: await listWhatsAppActivities(pool, req.workspaceId!, id(req)) });
   }),
 );
 

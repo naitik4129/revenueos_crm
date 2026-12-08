@@ -32,7 +32,12 @@ import { fmtDateTime, isOverdue, relDay } from "@/lib/format";
 import { label } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 import { messageFromError, useContactDetail, useCrmMutation, useSession } from "@/store";
-import { LIFECYCLE_STAGES, type ContactCall, type EmailActivity } from "@/types";
+import {
+  LIFECYCLE_STAGES,
+  type ContactCall,
+  type EmailActivity,
+  type WhatsAppActivity,
+} from "@/types";
 import { CompanyLink } from "@/features/companies/company-link";
 import { TaskDialog } from "@/features/deals/deal-dialogs";
 import { ScheduleMeetingDialog } from "@/features/meetings/schedule-meeting-dialog";
@@ -281,6 +286,9 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
               <TabsTrigger value="emails">
                 Emails ({detail.emails.data?.data.length ?? 0})
               </TabsTrigger>
+              <TabsTrigger value="whatsapp">
+                WhatsApp ({detail.whatsapp.data?.data.length ?? 0})
+              </TabsTrigger>
               <TabsTrigger value="calls">Calls ({detail.calls.data?.data.length ?? 0})</TabsTrigger>
             </TabsList>
 
@@ -337,6 +345,18 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
             <TabsContent value="emails" className="mt-4">
               <Section query={detail.emails} empty="No campaign emails yet.">
                 {(data) => data.data.map((email) => <EmailRow key={email.id} email={email} />)}
+              </Section>
+            </TabsContent>
+
+            <TabsContent value="whatsapp" className="mt-4">
+              <Section query={detail.whatsapp} empty="No WhatsApp messages yet.">
+                {(data) => (
+                  <div className="space-y-2">
+                    {data.data.map((m) => (
+                      <WhatsAppMessage key={m.id} message={m} />
+                    ))}
+                  </div>
+                )}
               </Section>
             </TabsContent>
 
@@ -612,6 +632,50 @@ function CallRow({ call, contactId }: { call: ContactCall; contactId: string }) 
           </p>
         </details>
       )}
+    </div>
+  );
+}
+
+const TICK_LABEL = { sent: "Sent", delivered: "Delivered", read: "Read" } as const;
+
+/** Chat bubble: ours on the right with WhatsApp-style ticks (✓ sent, ✓✓ delivered, blue ✓✓ read), replies on the left. */
+export function WhatsAppMessage({ message }: { message: WhatsAppActivity }) {
+  const ours = message.direction === "outbound";
+  const status = message.status ?? "sent";
+  const tickTitle = [
+    `${TICK_LABEL[status]}`,
+    message.deliveredAt && `delivered ${fmtDateTime(message.deliveredAt)}`,
+    message.readAt && `read ${fmtDateTime(message.readAt)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className={cn("flex", ours ? "justify-end" : "justify-start")}>
+      <div
+        className={cn(
+          "max-w-[85%] rounded-lg px-3 py-2 text-sm",
+          ours ? "bg-emerald-50 dark:bg-emerald-950/40" : "bg-muted",
+        )}
+      >
+        {ours && message.campaignName && (
+          <div className="pb-1 text-xs text-muted-foreground">{message.campaignName}</div>
+        )}
+        <p className="whitespace-pre-wrap">{message.body ?? "(no text)"}</p>
+        <div className="flex items-center justify-end gap-1 pt-1 text-xs text-muted-foreground">
+          {message.isStop && <span className="font-medium text-destructive">STOP</span>}
+          <span>{fmtDateTime(message.at)}</span>
+          {ours && (
+            <span
+              role="img"
+              aria-label={TICK_LABEL[status]}
+              title={tickTitle}
+              className={cn(status === "read" && "text-sky-500")}
+            >
+              {status === "sent" ? "✓" : "✓✓"}
+            </span>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

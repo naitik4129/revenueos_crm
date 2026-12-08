@@ -3,7 +3,7 @@ import { withTransaction } from "../db.js";
 import { jidToPhoneE164 } from "../domain/phone.js";
 import { addTimelineEvent, SYSTEM_ACTOR } from "./timeline.service.js";
 import { advanceLifecycle } from "./contacts.service.js";
-import { isStopReply, OPT_OUT_CONFIRMATION } from "./whatsapp-safety.service.js";
+import { isStopReply, OPT_OUT_CONFIRMATION, stopAutomationOnReply } from "./whatsapp-safety.service.js";
 
 function messageTime(message: WAMessage) {
   const raw = message.messageTimestamp;
@@ -61,23 +61,7 @@ export async function processInboundUpsert(
       );
 
       for (const contact of matches.rows) {
-        const deals = await db.query<{ id: string; owner_id: string | null }>(
-          `update crm_deals set response_state = 'responded', automation_mode = 'manual', last_activity_at = now()
-            where contact_id = $1 and outcome in ('open', 'nurture')
-            returning id, owner_id`,
-          [contact.id],
-        );
-        await db.query(
-          `update crm_workflow_runs set status = 'cancelled', cancelled_at = now(), cancel_reason = $2, next_run_at = null
-            where contact_id = $1 and status in ('running', 'waiting', 'paused')`,
-          [contact.id, REASON],
-        );
-        await db.query(
-          `update crm_scheduled_actions set status = 'cancelled', cancelled_at = now(), cancel_reason = $2
-            where status in ('pending', 'due', 'paused', 'executing')
-              and workflow_run_id in (select id from crm_workflow_runs where contact_id = $1)`,
-          [contact.id, REASON],
-        );
+        const deals = await stopAutomationOnReply(db, contact.id, REASON);
         if (stop) {
           const optedOut = await db.query(
             `insert into crm_contact_channels (contact_id, channel, status, reason) values ($1, 'whatsapp', 'opted_out', 'Replied STOP on WhatsApp')

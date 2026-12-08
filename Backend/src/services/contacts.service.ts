@@ -714,7 +714,7 @@ export async function mergeContacts(db: Queryable, actor: Actor, workspaceId: st
 
   await db.query(`update crm_deals set contact_id = $2 where contact_id = $1`, [sourceId, targetId]);
   await db.query(`update crm_tasks set contact_id = $2 where contact_id = $1`, [sourceId, targetId]);
-  for (const table of ["workflow_runs", "notes", "calls", "timeline_events", "notifications", "email_activities", "external_refs", "whatsapp_outbound_messages", "whatsapp_inbound_events"]) {
+  for (const table of ["workflow_runs", "notes", "calls", "timeline_events", "notifications", "email_activities", "external_refs", "whatsapp_outbound_messages", "whatsapp_inbound_events", "whatsapp_activities"]) {
     await db.query(`update crm_${table} set contact_id = $2 where contact_id = $1`, [sourceId, targetId]);
   }
 

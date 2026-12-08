@@ -12,6 +12,7 @@ import type {
   Deal,
   DealOutcome,
   EmailActivity,
+  WhatsAppActivity,
   ImportContactsResult,
   CallConnectedOutcome,
   CallNotConnectedReason,
@@ -684,6 +685,8 @@ export const backend = {
       (await authedFetch(`/contacts/${id}/calls/${callId}/recording`)).blob(),
     emailActivities: (id: string, signal?: AbortSignal) =>
       get<{ data: EmailActivity[] }>(`/contacts/${id}/email-activities`, signal),
+    whatsappActivities: (id: string, signal?: AbortSignal) =>
+      get<{ data: WhatsAppActivity[] }>(`/contacts/${id}/whatsapp-activities`, signal),
     timeline: (id: string, params?: Page, signal?: AbortSignal) =>
       get<{ data: CrmTimelineEvent[] }>(query(`/contacts/${id}/timeline`, { ...params }), signal),
   },

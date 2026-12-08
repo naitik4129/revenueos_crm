@@ -47,3 +47,28 @@ export async function pauseWhatsAppOnFailures(db: Queryable, workspaceId: string
   if (failed < WHATSAPP_FAILURES_TO_PAUSE) return false;
   return autoPauseChannel(db, workspaceId, "whatsapp", `${failed} WhatsApp sends failed today (limit ${WHATSAPP_FAILURES_TO_PAUSE}).`);
 }
+
+/**
+ * "Reply stops automation" (the contact owns it): its open/nurture deals go manual and responded,
+ * its workflow runs and their pending actions are cancelled. Returns the deals it changed.
+ */
+export async function stopAutomationOnReply(db: Queryable, contactId: string, reason: string) {
+  const deals = await db.query<{ id: string; owner_id: string | null }>(
+    `update crm_deals set response_state = 'responded', automation_mode = 'manual', last_activity_at = now()
+      where contact_id = $1 and outcome in ('open', 'nurture')
+      returning id, owner_id`,
+    [contactId],
+  );
+  await db.query(
+    `update crm_workflow_runs set status = 'cancelled', cancelled_at = now(), cancel_reason = $2, next_run_at = null
+      where contact_id = $1 and status in ('running', 'waiting', 'paused')`,
+    [contactId, reason],
+  );
+  await db.query(
+    `update crm_scheduled_actions set status = 'cancelled', cancelled_at = now(), cancel_reason = $2
+      where status in ('pending', 'due', 'paused', 'executing')
+        and workflow_run_id in (select id from crm_workflow_runs where contact_id = $1)`,
+    [contactId, reason],
+  );
+  return deals;
+}

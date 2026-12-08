@@ -33,12 +33,12 @@ describe("crm schema (PGlite)", () => {
     await testDb?.stop();
   });
 
-  it("has 38 crm_ tables in public, all with RLS, writable by crm_app only", async () => {
+  it("has 39 crm_ tables in public, all with RLS, writable by crm_app only", async () => {
     const t = await one<{ n: number; rls: number }>(
       `select count(*)::int n, count(*) filter (where rowsecurity)::int rls
          from pg_tables where schemaname = 'public' and tablename like 'crm\\_%'`,
     );
-    expect(t).toEqual({ n: 38, rls: 38 });
+    expect(t).toEqual({ n: 39, rls: 39 });
     const p = await one(
       `select has_table_privilege('crm_app', 'crm_deals', 'insert') crm_app,
               has_table_privilege('anon', 'crm_deals', 'select') anon,

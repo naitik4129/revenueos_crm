@@ -89,6 +89,15 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       create table public.brain_feed_email_outcomes (
         id uuid primary key, customer text not null, campaign_id uuid, enrollment_id uuid, kind text, occurred_at timestamptz,
         email text, reply_subject text, reply_text text, created_at timestamptz not null, updated_at timestamptz not null);
+      create table public.brain_feed_whatsapp_messages (
+        id text primary key, customer text not null, campaign_ref text, campaign_name text, phone text, contact_name text,
+        message_text text, status text, sent_at timestamptz, delivered_at timestamptz, read_at timestamptz,
+        created_at timestamptz not null, updated_at timestamptz not null, source_id uuid);
+      create table public.brain_feed_whatsapp_inbound (
+        id text primary key, customer text not null, phone text, contact_name text, inbound_text text, is_stop boolean,
+        received_at timestamptz, reply_to_id text, created_at timestamptz not null, updated_at timestamptz not null);
+      create table public.brain_feed_whatsapp_opt_outs (
+        id text primary key, customer text not null, phone text, reply_to_id text, created_at timestamptz not null, updated_at timestamptz not null);
     `);
     feed = await import("../../src/services/brain-feed.service.js");
     ws = await workspace("Acme Client", await project("acme-key"));
@@ -425,6 +434,106 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       expect(first.bodyText).toBe("Hello 1\n\nBye");
       expect(first.replies.map((r) => r.text)).toEqual(["Yes, let's talk on Monday.", "Actually, Tuesday is better."]);
       expect(JSON.stringify(list)).not.toContain("<p>");
+    });
+  });
+
+  describe("whatsapp", () => {
+    const SRC = "aaaaaaaa-0000-4000-8000-000000000001";
+    async function waSent(n: number, phone: string, fields: { status?: string; delivered?: string; read?: string; name?: string } = {}, at = "2026-12-01T09:00:00Z") {
+      await seed.query(
+        `insert into brain_feed_whatsapp_messages (id, customer, campaign_ref, campaign_name, phone, contact_name, message_text, status,
+           sent_at, delivered_at, read_at, created_at, updated_at, source_id)
+         values ($1, 'acme-key', 'WA-1', 'December WhatsApp', $2, $3, $4, $5, $6, $7, $8, $6, $6, $9)
+         on conflict (id) do update set status = excluded.status, delivered_at = excluded.delivered_at, read_at = excluded.read_at,
+           updated_at = excluded.updated_at`,
+        [`${SRC}:${n}`, phone, fields.name ?? null, `Hello ${n}`, fields.status ?? "sent", at, fields.delivered ?? null, fields.read ?? null, SRC],
+      );
+    }
+    const touch = (n: number, at: string) => seed.query(`update brain_feed_whatsapp_messages set updated_at = $2 where id = $1`, [`${SRC}:${n}`, at]);
+    async function waReply(n: number, replyTo: number, text: string, opts: { phone?: string; stop?: boolean } = {}, at = "2026-12-02T09:00:00Z") {
+      await seed.query(
+        `insert into brain_feed_whatsapp_inbound (id, customer, phone, contact_name, inbound_text, is_stop, received_at, reply_to_id, created_at, updated_at)
+         values ($1, 'acme-key', $2, null, $3, $4, $5, $6, $5, $5)`,
+        [`${SRC}:in${n}`, opts.phone ?? null, text, opts.stop ?? false, at, `${SRC}:${replyTo}`],
+      );
+    }
+    const waRow = (externalId: string) => one(`select * from crm_whatsapp_activities where workspace_id = $1 and external_source = 'whatsapp_tool' and external_id = $2`, [ws, externalId]);
+    const byPhone = (e164: string) => one(`select * from crm_contacts where workspace_id = $1 and phone_e164 = $2`, [ws, e164]);
+    const waChannel = async (contactId: string) =>
+      (await one(`select status from crm_contact_channels where contact_id = $1 and channel = 'whatsapp'`, [contactId]))?.status;
+
+    it("a sent message is recorded on its contact by E.164 phone (10 digits = +91), once, and makes it contacted", async () => {
+      await waSent(1, "919811100001", { name: "Ravi Kumar" });
+      await waSent(2, "9811100002", {}, "2026-12-01T09:01:00Z");
+      expect(await runFor(ws, "acme-key", "whatsapp_messages")).toMatchObject({ read: 2, created: 2, failed: 0 });
+      const ravi = await byPhone("+919811100001");
+      expect(ravi).toMatchObject({ lifecycle_stage: "contacted", first_name: "Ravi" });
+      expect(await byPhone("+919811100002")).toBeTruthy();
+      expect(await waRow(`${SRC}:1`)).toMatchObject({ contact_id: ravi.id, direction: "outbound", status: "sent", body: "Hello 1", campaign_ref: "WA-1" });
+      expect(await runFor(ws, "acme-key", "whatsapp_messages")).toMatchObject({ read: 0 });
+      const sentEvents = await count(`select count(*) n from crm_timeline_events where workspace_id = $1 and external_source = 'whatsapp_tool' and external_id like 'sent:%'`, [ws]);
+      expect(sentEvents).toBe(2);
+    });
+
+    it("ticks move forward only and keep their first times", async () => {
+      await waSent(1, "919811100001", { status: "read", delivered: "2026-12-01T09:02:00Z", read: "2026-12-01T09:05:00Z" });
+      await touch(1, "2026-12-01T10:00:00Z");
+      await runFor(ws, "acme-key", "whatsapp_messages");
+      // A stale row (delivered) read again later never takes read away.
+      await waSent(1, "919811100001", { status: "delivered", delivered: "2026-12-01T09:03:00Z" });
+      await touch(1, "2026-12-01T11:00:00Z");
+      expect(await runFor(ws, "acme-key", "whatsapp_messages")).toMatchObject({ read: 1, created: 0, failed: 0 });
+      const row = await waRow(`${SRC}:1`);
+      expect(row.status).toBe("read");
+      expect(row.delivered_at.toISOString()).toBe("2026-12-01T09:02:00.000Z");
+      expect(row.read_at.toISOString()).toBe("2026-12-01T09:05:00.000Z");
+    });
+
+    it("a reply lands on the contact of the message it answers, even from a hidden (@lid) number; it stops automation and makes the contact engaged", async () => {
+      const ravi = await byPhone("+919811100001");
+      const deal = (await one(`insert into crm_deals (workspace_id, contact_id, automation_mode) values ($1, $2, 'active') returning id`, [ws, ravi.id])).id;
+      await waReply(1, 1, "Interested, call me", { phone: "123456789012345" });
+      expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 1, created: 1, failed: 0 });
+      const reply = await waRow(`${SRC}:in1`);
+      expect(reply).toMatchObject({ contact_id: ravi.id, direction: "inbound", body: "Interested, call me", status: null, reply_to_id: (await waRow(`${SRC}:1`)).id });
+      expect((await byPhone("+919811100001")).lifecycle_stage).toBe("engaged");
+      expect(await one(`select automation_mode, response_state from crm_deals where id = $1`, [deal])).toEqual({ automation_mode: "manual", response_state: "responded" });
+      expect(await count(`select count(*) n from crm_timeline_events where workspace_id = $1 and external_id = $2`, [ws, `reply:${SRC}:in1`])).toBe(1);
+      expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 0 });
+    });
+
+    it("STOP opts the WhatsApp channel out, but never over Do Not Contact; a reply to an unknown message fails and is counted", async () => {
+      const second = await byPhone("+919811100002");
+      await waReply(2, 2, "STOP", { stop: true }, "2026-12-02T09:01:00Z");
+      await waReply(3, 77, "who is this", {}, "2026-12-02T09:02:00Z");
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 2, created: 1, failed: 1 });
+      quiet.mockRestore();
+      expect(await waChannel(second.id)).toBe("opted_out");
+      expect((await waRow(`${SRC}:in2`)).is_stop).toBe(true);
+
+      const ravi = await byPhone("+919811100001");
+      await seed.query(`insert into crm_contact_channels (contact_id, channel, status) values ($1, 'whatsapp', 'do_not_contact')`, [ravi.id]);
+      await seed.query(
+        `insert into brain_feed_whatsapp_opt_outs (id, customer, phone, reply_to_id, created_at, updated_at) values
+           ($1, 'acme-key', '919811100001', $2, '2026-12-03T09:00:00Z', '2026-12-03T09:00:00Z'),
+           ($3, 'acme-key', '445550001111', null, '2026-12-03T09:00:01Z', '2026-12-03T09:00:01Z')`,
+        [`${SRC}:919811100001`, `${SRC}:1`, `${SRC}:445550001111`],
+      );
+      expect(await runFor(ws, "acme-key", "whatsapp_opt_outs")).toMatchObject({ read: 2, failed: 0 });
+      expect(await waChannel(ravi.id)).toBe("do_not_contact");
+    });
+
+    it("the contact's WhatsApp list is the conversation, oldest first, with ticks", async () => {
+      const { listWhatsAppActivities } = await import("../../src/services/whatsapp-feed.service.js");
+      const ravi = await byPhone("+919811100001");
+      const list = await listWhatsAppActivities(seed, ws, ravi.id);
+      expect(list.map((m) => [m.direction, m.body, m.status])).toEqual([
+        ["outbound", "Hello 1", "read"],
+        ["inbound", "Interested, call me", undefined],
+      ]);
+      expect(list[1]!.replyToId).toBe(list[0]!.id);
+      expect(list[0]!.readAt).toBe("2026-12-01T09:05:00.000Z");
     });
   });
 });

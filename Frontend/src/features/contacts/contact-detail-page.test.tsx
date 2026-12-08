@@ -46,6 +46,7 @@ vi.mock("@/store", () => ({
     }),
     calls: done({ data: [] }),
     emails: done({ data: [] }),
+    whatsapp: done({ data: [] }),
     notes: done({ data: [] }),
     channels: done({ data: [] }),
     tasks: done({ data: [] }),
@@ -64,7 +65,7 @@ vi.mock("@/store", () => ({
   }),
 }));
 
-import { ContactDetailPage, EmailRow } from "./contact-detail-page";
+import { ContactDetailPage, EmailRow, WhatsAppMessage } from "./contact-detail-page";
 
 afterEach(() => {
   cleanup();
@@ -145,5 +146,41 @@ describe("ContactDetailPage", () => {
     state.openDealId = "d1";
     await renderPage();
     expect(screen.getByRole("button", { name: "Meeting" })).toBeEnabled();
+  });
+
+  it("shows WhatsApp ticks on our messages only: blue double tick when read, times on hover", () => {
+    const { unmount } = render(
+      <WhatsAppMessage
+        message={{
+          id: "w1",
+          direction: "outbound",
+          body: "Hello Asha",
+          status: "read",
+          at: "2026-12-01T09:00:00Z",
+          deliveredAt: "2026-12-01T09:01:00Z",
+          readAt: "2026-12-01T09:05:00Z",
+          isStop: false,
+        }}
+      />,
+    );
+    const tick = screen.getByRole("img", { name: "Read" });
+    expect(tick).toHaveTextContent("✓✓");
+    expect(tick.className).toContain("text-sky-500");
+    expect(tick.getAttribute("title")).toMatch(/delivered .*read /);
+    unmount();
+
+    render(
+      <WhatsAppMessage
+        message={{
+          id: "w2",
+          direction: "inbound",
+          body: "Call me",
+          at: "2026-12-02T09:00:00Z",
+          isStop: false,
+        }}
+      />,
+    );
+    expect(screen.getByText("Call me")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 });
