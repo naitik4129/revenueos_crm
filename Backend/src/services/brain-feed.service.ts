@@ -130,7 +130,8 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
       contact: { fullName: str(r.contact_name), email: str(r.contact_email), phone: str(r.phone) },
       direction: r.direction === "inbound" ? "inbound" : "outbound",
       connected: r.connected === true,
-      outcome: str(r.outcome),
+      // A finished call Quickhowl never gave a result keeps `pending`: no outcome.
+      outcome: r.outcome === "pending" ? null : str(r.outcome),
       startedAt: r.started_at instanceof Date ? r.started_at.toISOString() : undefined,
       durationSeconds: r.duration_seconds === null || r.duration_seconds === undefined ? null : Number(r.duration_seconds),
       summary: str(r.summary),
@@ -141,8 +142,8 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
     }),
     handle: upsertCall,
     bulk: bulk.bulkCalls,
-    // Still ringing, connected or without a result: taken when Quickhowl updates it (updated_at moves).
-    skip: (r) => r.outcome === "pending" || ["initiated", "ringing", "connected"].includes(String(r.status)),
+    // Still dialling, ringing or on the line: taken when Quickhowl updates it (updated_at moves).
+    skip: (r) => ["initiated", "ringing", "connected"].includes(String(r.status)),
     after: applyCallOutcomes,
   }),
   // One sent campaign email: its sent event, then (if any) the first open and a hard bounce, as the

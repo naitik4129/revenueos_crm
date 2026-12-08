@@ -47,13 +47,17 @@ describe("brain feed reader: companies and people (PGlite)", () => {
 
   let callSeq = 0;
   /** A finished Quickhowl call in brain_feed_calls; returns its id. */
-  async function call(fields: { phone: string; outcome: string; status?: string; connected?: boolean; summary?: string; name?: string; email?: string }, at = "2026-10-09T10:00:00Z") {
+  async function call(
+    fields: { phone: string; outcome: string; status?: string; connected?: boolean; summary?: string; name?: string; email?: string; transcript?: string; recordingUrl?: string },
+    at = "2026-10-09T10:00:00Z",
+  ) {
     const id = `00000000-0000-4000-8000-${String(++callSeq).padStart(12, "0")}`;
     await seed.query(
       `insert into brain_feed_calls (id, customer, phone, contact_name, contact_email, direction, status, outcome, connected,
-         started_at, duration_seconds, summary, created_at, updated_at)
-       values ($1, 'acme-key', $2, $3, $4, 'outbound', $5, $6, $7, $8, 95, $9, $8, $8)`,
-      [id, fields.phone, fields.name ?? null, fields.email ?? null, fields.status ?? "completed", fields.outcome, fields.connected ?? true, at, fields.summary ?? null],
+         started_at, duration_seconds, summary, transcript, recording_url, created_at, updated_at)
+       values ($1, 'acme-key', $2, $3, $4, 'outbound', $5, $6, $7, $8, 95, $9, $10, $11, $8, $8)`,
+      [id, fields.phone, fields.name ?? null, fields.email ?? null, fields.status ?? "completed", fields.outcome, fields.connected ?? true, at,
+        fields.summary ?? null, fields.transcript ?? null, fields.recordingUrl ?? null],
     );
     return id;
   }
@@ -256,6 +260,47 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       expect(c.ai_outcome).toBe("not_interested");
       expect(await count(`select count(*) n from crm_deals where contact_id = $1`, [c.contact_id])).toBe(0);
       expect(await openTasks("contact_id = $1", [c.contact_id])).toEqual([]);
+    });
+
+    it("a finished call still marked pending is taken with no outcome; one still dialling is passed over", async () => {
+      const ended = await call({ phone: "9000000104", name: "Ended Pending", outcome: "pending", status: "failed", connected: false }, "2026-10-09T16:00:00Z");
+      const dialling = await call({ phone: "9000000105", name: "Still Dialling", outcome: "pending", status: "initiated", connected: false }, "2026-10-09T16:00:01Z");
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ read: 2, created: 1, skipped: 1, failed: 0 });
+      expect(await crmCall(ended)).toMatchObject({ ai_outcome: null, connected: false });
+      expect(await crmCall(dialling)).toBeUndefined();
+    });
+
+    it("a call re-keyed to its voice id (migration 022) is updated in place: transcript and recording, no second deal, task or notification", async () => {
+      const oldInterested = await call({ phone: "9000000106", name: "Remap Interested", outcome: "interested", summary: "From the brain." }, "2026-10-09T17:00:00Z");
+      const oldCallback = await call({ phone: "9000000107", name: "Remap Callback", outcome: "callback_requested" }, "2026-10-09T17:00:01Z");
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ read: 2, created: 2, failed: 0 });
+      const before = [await crmCall(oldInterested), await crmCall(oldCallback)];
+      const deal = await one(`select id from crm_deals where contact_id = $1 and outcome = 'open'`, [before[0].contact_id]);
+
+      // What 022 does: the CRM call and its handover / callback markers take the voice call's id, and
+      // the view now gives the voice row instead of the fallback row.
+      const fresh = [await call({ phone: "9000000106", name: "Remap Interested", outcome: "interested", transcript: "Agent: Hello…", recordingUrl: "https://rec/1.mp3" }, "2026-10-09T18:00:00Z"),
+        await call({ phone: "9000000107", name: "Remap Callback", outcome: "callback_requested", transcript: "Agent: Hi…", recordingUrl: "https://rec/2.mp3" }, "2026-10-09T18:00:01Z")];
+      for (const [i, oldId] of [oldInterested, oldCallback].entries()) {
+        await seed.query(`update crm_calls set external_id = $2 where workspace_id = $3 and external_source = 'quickhowl' and external_id = $1`, [oldId, fresh[i], ws]);
+        await seed.query(
+          `update crm_timeline_events set external_id = replace(external_id, $1, $2)
+            where workspace_id = $3 and external_source = 'quickhowl' and external_id in ('call:' || $1, 'callback:' || $1)`,
+          [oldId, fresh[i], ws],
+        );
+        await seed.query(`delete from brain_feed_calls where id = $1`, [oldId]);
+      }
+
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ read: 2, created: 0, updated: 2, failed: 0 });
+      const after = [await crmCall(fresh[0]!), await crmCall(fresh[1]!)];
+      expect(after[0]).toMatchObject({ id: before[0].id, transcript: "Agent: Hello…", recording_url: "https://rec/1.mp3", summary: "From the brain.", deal_id: deal.id });
+      expect(after[1]).toMatchObject({ id: before[1].id, transcript: "Agent: Hi…", recording_url: "https://rec/2.mp3" });
+      for (const c of before) expect(await count(`select count(*) n from crm_calls where contact_id = $1`, [c.contact_id])).toBe(1);
+      expect(await count(`select count(*) n from crm_deals where contact_id = $1`, [before[0].contact_id])).toBe(1);
+      expect(await count(`select count(*) n from crm_deals where contact_id = $1`, [before[1].contact_id])).toBe(0);
+      expect(await openTasks("deal_id = $1", [deal.id])).toHaveLength(1);
+      expect(await openTasks("contact_id = $1", [before[1].contact_id])).toHaveLength(1);
+      expect(await count(`select count(*) n from crm_notifications where deal_id = $1`, [deal.id])).toBe(1);
     });
 
     it("next working day 10:00 IST skips the weekend (calls)", () => {
