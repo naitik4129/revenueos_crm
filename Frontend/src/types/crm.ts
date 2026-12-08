@@ -264,6 +264,8 @@ export interface ContactCall {
   sentiment?: string;
   transcript?: string;
   recordingUrl?: string;
+  /** Quickhowl recording: play through backend.contacts.callRecording, not the plain link. */
+  recordingPlayable?: boolean;
 }
 
 /** One campaign email to a contact; status is the furthest event so far. */

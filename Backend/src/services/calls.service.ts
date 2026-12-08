@@ -196,6 +196,7 @@ interface CallListRow {
   sentiment: string | null;
   transcript: string | null;
   recording_url: string | null;
+  external_source: string | null;
 }
 
 /** Human and AI calls of a contact, newest first. */
@@ -225,6 +226,8 @@ export async function listCallsForContact(db: Queryable, workspaceId: string, co
     sentiment: r.sentiment ?? undefined,
     transcript: r.transcript ?? undefined,
     recordingUrl: r.recording_url ?? undefined,
+    // Quickhowl recordings sit behind Vobiz auth: played through GET .../calls/:callId/recording.
+    recordingPlayable: r.external_source === "quickhowl" && !!r.recording_url,
   }));
 }
 

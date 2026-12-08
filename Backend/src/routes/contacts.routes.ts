@@ -10,6 +10,7 @@ import { contactToDto } from "../services/contacts.service.js";
 import { listDeals } from "../services/deals.service.js";
 import { listTimeline } from "../services/timeline.service.js";
 import { listCallsForContact, listEmailActivities, logCall } from "../services/calls.service.js";
+import { fetchCallRecording } from "../services/call-recording.service.js";
 import { listTasks } from "../services/tasks.service.js";
 import { companyToDto, getCompanyOr404 } from "../services/companies.service.js";
 import { listMeetings } from "../services/meetings.service.js";
@@ -287,6 +288,15 @@ contactsRouter.get(
   "/:id/calls",
   asyncHandler(async (req, res) => {
     res.json({ data: await listCallsForContact(pool, req.workspaceId!, id(req)) });
+  }),
+);
+
+contactsRouter.get(
+  "/:id/calls/:callId/recording",
+  asyncHandler(async (req, res) => {
+    const callId = parseId(req.params.callId, "Call");
+    const audio = await fetchCallRecording(pool, req.workspaceId!, id(req), callId);
+    res.set({ "Content-Type": audio.contentType, "Cache-Control": "private, no-store" }).send(audio.body);
   }),
 );
 

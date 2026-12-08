@@ -1,6 +1,15 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Bot, CalendarDays, ChevronDown, ListChecks, Mail, Phone, StickyNote } from "lucide-react";
+import {
+  Bot,
+  CalendarDays,
+  ChevronDown,
+  ListChecks,
+  Mail,
+  Phone,
+  Play,
+  StickyNote,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -18,7 +27,7 @@ import {
   Panel,
   QuickAction,
 } from "@/components/common/record-parts";
-import { backend } from "@/lib/backend-client";
+import { BackendError, backend } from "@/lib/backend-client";
 import { fmtDateTime, isOverdue, relDay } from "@/lib/format";
 import { label } from "@/lib/labels";
 import { cn } from "@/lib/utils";
@@ -333,7 +342,11 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
 
             <TabsContent value="calls" className="mt-4">
               <Section query={detail.calls} empty="No calls yet.">
-                {(data) => data.data.map((call) => <CallRow key={call.id} call={call} />)}
+                {(data) =>
+                  data.data.map((call) => (
+                    <CallRow key={call.id} call={call} contactId={contactId} />
+                  ))
+                }
               </Section>
             </TabsContent>
           </Tabs>
@@ -486,12 +499,74 @@ export function ContactDetailPage({ contactId }: { contactId: string }) {
   );
 }
 
+function RecordingLink({ url }: { url: string }) {
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="pt-1 text-xs text-primary hover:underline"
+    >
+      Recording
+    </a>
+  );
+}
+
+/** Plays a Quickhowl recording streamed through the CRM; a call the voice platform never had keeps its plain link. */
+function CallRecording({
+  contactId,
+  callId,
+  plainUrl,
+}: {
+  contactId: string;
+  callId: string;
+  plainUrl: string;
+}) {
+  const [state, setState] = useState<"idle" | "loading" | "missing" | "plain">("idle");
+  const [src, setSrc] = useState<string>();
+  useEffect(
+    () => () => {
+      if (src) URL.revokeObjectURL(src);
+    },
+    [src],
+  );
+
+  if (src) return <audio controls autoPlay src={src} className="mt-1 h-8 w-full max-w-md" />;
+  if (state === "plain") return <RecordingLink url={plainUrl} />;
+  if (state === "missing")
+    return <p className="pt-1 text-xs text-muted-foreground">Recording not available</p>;
+  return (
+    <Button
+      variant="link"
+      size="sm"
+      className="h-auto self-start px-0 pt-1 text-xs"
+      disabled={state === "loading"}
+      onClick={async () => {
+        setState("loading");
+        try {
+          setSrc(URL.createObjectURL(await backend.contacts.callRecording(contactId, callId)));
+        } catch (error) {
+          if (error instanceof BackendError && error.code === "call_not_found") setState("plain");
+          else if (error instanceof BackendError && error.status === 404) setState("missing");
+          else {
+            setState("idle");
+            toast.error(messageFromError(error));
+          }
+        }
+      }}
+    >
+      <Play className="mr-1 h-3 w-3" />
+      {state === "loading" ? "Loading recording..." : "Play recording"}
+    </Button>
+  );
+}
+
 function duration(seconds?: number) {
   if (seconds === undefined) return null;
   return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
-function CallRow({ call }: { call: ContactCall }) {
+function CallRow({ call, contactId }: { call: ContactCall; contactId: string }) {
   const ai = call.source === "ai";
   const outcome = ai
     ? (call.aiOutcome ?? (call.connected ? "Connected" : "Not connected"))
@@ -523,16 +598,12 @@ function CallRow({ call }: { call: ContactCall }) {
       {call.notes && (
         <p className="whitespace-pre-wrap pt-1 text-sm text-muted-foreground">{call.notes}</p>
       )}
-      {call.recordingUrl && (
-        <a
-          href={call.recordingUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="pt-1 text-xs text-primary hover:underline"
-        >
-          Recording
-        </a>
-      )}
+      {call.recordingUrl &&
+        (call.recordingPlayable ? (
+          <CallRecording contactId={contactId} callId={call.id} plainUrl={call.recordingUrl} />
+        ) : (
+          <RecordingLink url={call.recordingUrl} />
+        ))}
       {call.transcript && (
         <details className="pt-1">
           <summary className="cursor-pointer text-xs text-primary">Transcript</summary>

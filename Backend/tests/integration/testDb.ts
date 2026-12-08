@@ -39,6 +39,10 @@ export const SUPABASE_STANDINS = `
     archived_at timestamptz,
     created_at timestamptz not null default now()
   );
+  create table public.revenueos_brain_accounts (
+    project_id uuid not null unique references public.revenueos_projects (id) on delete cascade,
+    calls_client_reference text
+  );
   create table public.revenueos_project_members (
     project_id uuid not null references public.revenueos_projects (id) on delete cascade,
     user_id uuid not null references auth.users (id) on delete cascade,

@@ -67,7 +67,8 @@ function workspaceHeaders(): Record<string, string> {
   return currentWorkspaceId ? { "X-Workspace-Id": currentWorkspaceId } : {};
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+/** Signed-in fetch to the API: throws BackendError on a missing session, network failure or non-2xx. */
+async function authedFetch(path: string, init: RequestInit = {}): Promise<Response> {
   if (configurationError || !backendBaseUrl || !supabase)
     throw new BackendError(
       0,
@@ -95,9 +96,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       error instanceof Error ? error.message : "Backend request failed.",
     );
   }
-  const body = (await response.json().catch(() => undefined)) as
-    { error?: { code?: string; message?: string; details?: unknown } } | undefined;
   if (!response.ok) {
+    const body = (await response.json().catch(() => undefined)) as
+      { error?: { code?: string; message?: string; details?: unknown } } | undefined;
     if (response.status === 401) void supabase.auth.signOut({ scope: "local" });
     throw new BackendError(
       response.status,
@@ -106,7 +107,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       body?.error?.details,
     );
   }
-  return body as T;
+  return response;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await authedFetch(path, init);
+  return (await response.json().catch(() => undefined)) as T;
 }
 
 /** Filters + paging for the meetings, proposals, runs and scheduled-actions lists. */
@@ -673,6 +679,9 @@ export const backend = {
       get<Paged<Deal>>(query(`/contacts/${id}/deals`, { ...params }), signal),
     calls: (id: string, signal?: AbortSignal) =>
       get<{ data: ContactCall[] }>(`/contacts/${id}/calls`, signal),
+    /** A Quickhowl call's audio, streamed through the CRM (the browser can't send Vobiz's auth headers). */
+    callRecording: async (id: string, callId: string) =>
+      (await authedFetch(`/contacts/${id}/calls/${callId}/recording`)).blob(),
     emailActivities: (id: string, signal?: AbortSignal) =>
       get<{ data: EmailActivity[] }>(`/contacts/${id}/email-activities`, signal),
     timeline: (id: string, params?: Page, signal?: AbortSignal) =>

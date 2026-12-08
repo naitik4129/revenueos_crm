@@ -40,6 +40,10 @@ const EnvSchema = z.object({
   // until it is set) and the Resend webhook's signing secret (whsec_...; unset = webhook 503).
   PUBLIC_API_URL: blankToUndefined(z.string().url().optional()),
   RESEND_WEBHOOK_SECRET: blankToUndefined(z.string().min(1).optional()),
+  // Call recordings (call-recording.service.ts): the voice platform's base URL and its
+  // X-RevenueOS-Key. Unset = playing a recording answers 503 (the CRM shows the error).
+  VOICE_API_URL: blankToUndefined(z.string().url().optional()),
+  REVENUEOS_API_KEY: blankToUndefined(z.string().min(1).optional()),
 });
 
 // WORKER_* tuning is validated separately in workerEnv.ts. Provider secrets

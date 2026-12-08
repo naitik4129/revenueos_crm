@@ -155,6 +155,32 @@ describe("backend client", () => {
     expect((init?.body as FormData).get("document")).toBe(document);
   });
 
+  it("fetches a call recording as audio and keeps the backend's error code", async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("ID3-audio", { headers: { "Content-Type": "audio/mpeg" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    setCurrentWorkspaceId("ws-1");
+
+    const audio = await backend.contacts.callRecording("contact-1", "call-1");
+    expect(audio.type).toBe("audio/mpeg");
+    expect(await audio.text()).toBe("ID3-audio");
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example.test/api/v1/contacts/contact-1/calls/call-1/recording");
+    expect(init?.headers).toMatchObject({
+      Authorization: "Bearer session-token",
+      "X-Workspace-Id": "ws-1",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      response({ error: { code: "call_not_found", message: "No such call." } }, 404),
+    );
+    await expect(backend.contacts.callRecording("contact-1", "call-1")).rejects.toMatchObject({
+      status: 404,
+      code: "call_not_found",
+    });
+  });
+
   it("omits retained email secrets from a connections update", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => response({ provider: "resend" }));
     vi.stubGlobal("fetch", fetchMock);
