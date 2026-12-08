@@ -28,6 +28,8 @@ export interface AddTimelineEventInput {
   occurredAt?: Date;
   /** Brain event id; unique per workspace, so a re-sent event cannot be recorded twice. */
   external?: { source: string; id: string };
+  /** With external: a repeat is skipped instead of failing (the handover relies on the failure). */
+  skipIfRecorded?: boolean;
 }
 
 /**
@@ -46,7 +48,8 @@ export async function addTimelineEvent(db: Queryable, input: AddTimelineEventInp
        from (select 1) one
        left join crm_deals d on d.id = $3
        left join crm_contacts c on c.id = $2
-       left join crm_companies co on co.id = $1`,
+       left join crm_companies co on co.id = $1
+     ${input.skipIfRecorded ? "on conflict (workspace_id, external_source, external_id) where external_id is not null do nothing" : ""}`,
     [
       input.companyId ?? null,
       input.contactId ?? null,
@@ -89,15 +92,23 @@ export interface TimelineInsertRow {
   title: string;
   detail?: string | null;
   related_call_id?: string | null;
+  metadata?: Record<string, unknown> | null;
+  /** With external_id: recorded once per workspace (a repeat is skipped). */
+  external_source?: string | null;
+  external_id?: string | null;
 }
 
 /** Many events by one actor in one statement (set-based writes). Subjects must be in this workspace. */
 export async function insertTimelineRows(db: Queryable, workspaceId: string, actor: EventActor, rows: TimelineInsertRow[]) {
   if (!rows.length) return;
   await db.query(
-    `insert into crm_timeline_events (workspace_id, company_id, contact_id, occurred_at, event_kind, title, detail, actor_id, actor_name, actor_source, related_call_id)
-     select $1, x.company_id, x.contact_id, coalesce(x.occurred_at, now()), x.event_kind, x.title, x.detail, $2, $3, $4, x.related_call_id
-       from jsonb_to_recordset($5::jsonb) as x(company_id uuid, contact_id uuid, occurred_at timestamptz, event_kind text, title text, detail text, related_call_id uuid)`,
+    `insert into crm_timeline_events (workspace_id, company_id, contact_id, occurred_at, event_kind, title, detail, actor_id, actor_name, actor_source, related_call_id,
+                                      metadata, external_source, external_id)
+     select $1, x.company_id, x.contact_id, coalesce(x.occurred_at, now()), x.event_kind, x.title, x.detail, $2, $3, $4, x.related_call_id,
+            x.metadata, x.external_source, x.external_id
+       from jsonb_to_recordset($5::jsonb) as x(company_id uuid, contact_id uuid, occurred_at timestamptz, event_kind text, title text, detail text, related_call_id uuid,
+                                               metadata jsonb, external_source text, external_id text)
+     on conflict (workspace_id, external_source, external_id) where external_id is not null do nothing`,
     [workspaceId, actor.actorId ?? null, actor.actorName, actor.actorSource, JSON.stringify(rows)],
   );
 }

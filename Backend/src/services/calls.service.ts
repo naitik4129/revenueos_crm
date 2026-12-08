@@ -2,7 +2,8 @@ import type { Queryable } from "../dto.js";
 import type { Actor } from "../authMiddleware.js";
 import { ConflictError, DoNotContactError, ValidationError } from "../errors.js";
 import type { CallConnectedOutcome, CallNotConnectedReason, EmailStatus } from "../domain/enums.js";
-import { routeConnectedOutcome, routeNotConnected, type InterestedLaterCapture } from "../domain/callRouting.js";
+import { htmlToText } from "../domain/htmlToText.js";
+import { routeConnectedOutcome,routeNotConnected, type InterestedLaterCapture } from "../domain/callRouting.js";
 import { addDaysIso } from "../dto.js";
 import { userNameSql } from "./profiles.service.js";
 import { addTimelineEvent, actorEvent } from "./timeline.service.js";
@@ -250,7 +251,22 @@ export async function listEmailActivities(db: Queryable, workspaceId: string, co
     bounced_at: Date | null;
     unsubscribed_at: Date | null;
     created_at: Date;
+    external_id: string | null;
+    body_html: string | null;
   }>(`select * from crm_email_activities where contact_id = $1 order by coalesce(sent_at, created_at) desc`, [contactId]);
+  // Every reply (feed: one timeline event per reply, keyed reply:<id>), oldest first, by the email it answers.
+  const replies = await db.query<{ message_id: string; occurred_at: Date; detail: string | null }>(
+    `select metadata->>'messageId' as message_id, occurred_at, detail from crm_timeline_events
+      where workspace_id = $1 and contact_id = $2 and external_source = 'email_tool' and external_id like 'reply:%'
+      order by occurred_at, created_at`,
+    [workspaceId, contactId],
+  );
+  const repliesOf = new Map<string, { at: string; text?: string }[]>();
+  for (const r of replies.rows) {
+    const list = repliesOf.get(r.message_id) ?? [];
+    list.push({ at: r.occurred_at.toISOString(), text: r.detail ?? undefined });
+    repliesOf.set(r.message_id, list);
+  }
   return result.rows.map((r) => ({
     id: r.id,
     dealId: r.deal_id ?? undefined,
@@ -260,6 +276,9 @@ export async function listEmailActivities(db: Queryable, workspaceId: string, co
     subject: r.subject ?? undefined,
     status: r.status,
     replyText: r.reply_text ?? undefined,
+    // Plain text only: the HTML itself never leaves the server (no rendering, no tracking pixel).
+    bodyText: r.body_html ? htmlToText(r.body_html) || undefined : undefined,
+    replies: (r.external_id && repliesOf.get(r.external_id)) || [],
     sentAt: r.sent_at?.toISOString(),
     deliveredAt: r.delivered_at?.toISOString(),
     openedAt: r.opened_at?.toISOString(),

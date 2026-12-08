@@ -17,7 +17,7 @@ import { EMAIL_STATUSES, LIFECYCLE_STAGES, type EmailStatus, type LifecycleStage
 import { normalizeDomain } from "./companies.service.js";
 import { markDnc } from "./contacts.service.js";
 import { BRAIN_ACTOR, insertTimelineRows, type TimelineInsertRow } from "./timeline.service.js";
-import { cleanContact, type BulkHandler, type callItem, type companyItem, type ContactData, type contactItem, type emailEventItem, type ItemOutcome } from "./brain.service.js";
+import { cleanContact, emailTimelineEvent, type BulkHandler, type callItem, type companyItem, type ContactData, type contactItem, type emailEventItem, type ItemOutcome } from "./brain.service.js";
 
 type Outcome = ItemOutcome | { error: AppError };
 const json = (rows: object[]) => JSON.stringify(rows);
@@ -459,8 +459,6 @@ export const bulkCalls: BulkHandler<z.infer<typeof callItem>> = async (db, works
 
 const AT = Object.fromEntries(EMAIL_STATUSES.map((s) => [s, `${s}_at`])) as Record<EmailStatus, string>;
 const higher = (a: EmailStatus, b: EmailStatus) => (EMAIL_STATUSES.indexOf(b) > EMAIL_STATUSES.indexOf(a) ? b : a);
-const EVENT_TITLES: Partial<Record<EmailStatus, string>> = { replied: "Replied to Campaign Email", bounced: "Campaign Email Bounced", unsubscribed: "Unsubscribed" };
-
 interface EmailState {
   id: string;
   contact_id: string;
@@ -471,6 +469,7 @@ interface EmailState {
   subject: string | null;
   status: EmailStatus;
   reply_text: string | null;
+  body_html: string | null;
   at: Partial<Record<EmailStatus, string>>;
 }
 
@@ -515,12 +514,14 @@ export const bulkEmailEvents: BulkHandler<z.infer<typeof emailEventItem>> = asyn
         subject: item.subject || null,
         status: item.event,
         reply_text: replyText,
+        body_html: item.bodyHtml || null,
         at: { [item.event]: item.occurredAt },
       });
     } else {
       msg.status = higher(msg.status, item.event);
       msg.at[item.event] ??= item.occurredAt;
       msg.reply_text = fill(msg.reply_text, replyText);
+      msg.body_html = fill(msg.body_html, item.bodyHtml || null);
       msg.campaign_ref = fill(msg.campaign_ref, item.campaignRef || null);
       msg.campaign_name = fill(msg.campaign_name, item.campaignName || null);
       msg.step = fill(msg.step, item.step);
@@ -532,14 +533,17 @@ export const bulkEmailEvents: BulkHandler<z.infer<typeof emailEventItem>> = asyn
     if (item.event === "bounced" && channels.get(contact.id)?.status !== "unsubscribed") {
       channels.set(contact.id, { contact_id: contact.id, status: "permanent_bounce", reason: "Campaign email bounced" });
     }
-    const title = EVENT_TITLES[item.event];
-    if (firstTime && title) {
+    const event = emailTimelineEvent(item, firstTime);
+    if (event) {
       timeline.push({
         contact_id: contact.id,
         event_kind: "email",
-        title,
-        detail: item.event === "replied" ? item.replyText || item.subject || null : item.campaignName || item.subject || null,
+        title: event.title,
+        detail: event.detail,
         occurred_at: item.occurredAt,
+        metadata: event.metadata,
+        external_source: event.external_id ? "email_tool" : null,
+        external_id: event.external_id,
       });
     }
     return { status: before ? "updated" : "created", id };
@@ -548,16 +552,17 @@ export const bulkEmailEvents: BulkHandler<z.infer<typeof emailEventItem>> = asyn
   if (messages.size) {
     const rows = [...messages.values()].map(({ at, ...m }) => ({ ...m, ...Object.fromEntries(EMAIL_STATUSES.map((s) => [AT[s], at[s] ?? null])) }));
     await db.query(
-      `insert into crm_email_activities (id, workspace_id, contact_id, external_source, external_id, campaign_ref, campaign_name, step, subject, status, reply_text,
+      `insert into crm_email_activities (id, workspace_id, contact_id, external_source, external_id, campaign_ref, campaign_name, step, subject, status, reply_text, body_html,
                                          ${EMAIL_STATUSES.map((s) => AT[s]).join(", ")})
-       select x.id, $1, x.contact_id, 'email_tool', x.external_id, x.campaign_ref, x.campaign_name, x.step, x.subject, x.status::crm_email_status, x.reply_text,
+       select x.id, $1, x.contact_id, 'email_tool', x.external_id, x.campaign_ref, x.campaign_name, x.step, x.subject, x.status::crm_email_status, x.reply_text, x.body_html,
               ${EMAIL_STATUSES.map((s) => `x.${AT[s]}`).join(", ")}
          from jsonb_to_recordset($2::jsonb) as x(id uuid, contact_id uuid, external_id text, campaign_ref text, campaign_name text, step integer, subject text,
-                                                 status text, reply_text text, ${EMAIL_STATUSES.map((s) => `${AT[s]} timestamptz`).join(", ")})
+                                                 status text, reply_text text, body_html text, ${EMAIL_STATUSES.map((s) => `${AT[s]} timestamptz`).join(", ")})
        on conflict (workspace_id, external_source, external_id) where external_id is not null
        do update set status = greatest(crm_email_activities.status, excluded.status),
                      ${EMAIL_STATUSES.map((s) => `${AT[s]} = coalesce(crm_email_activities.${AT[s]}, excluded.${AT[s]})`).join(",\n                     ")},
                      reply_text = coalesce(crm_email_activities.reply_text, excluded.reply_text),
+                     body_html = coalesce(crm_email_activities.body_html, excluded.body_html),
                      campaign_ref = coalesce(crm_email_activities.campaign_ref, excluded.campaign_ref),
                      campaign_name = coalesce(crm_email_activities.campaign_name, excluded.campaign_name),
                      step = coalesce(crm_email_activities.step, excluded.step),

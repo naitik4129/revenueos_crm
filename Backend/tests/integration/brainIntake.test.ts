@@ -391,7 +391,41 @@ describe("brain intake API (PGlite)", () => {
       const contactId = await contactIdOf("em-person");
       expect(await one(`select status from crm_contact_channels where contact_id = $1 and channel = 'email'`, [contactId])).toEqual({ status: "unsubscribed" });
       const titles = (await seed.query(`select title from crm_timeline_events where contact_id = $1 and event_kind = 'email' order by title`, [contactId])).rows.map((r) => r.title);
-      expect(titles).toEqual(["Campaign Email Bounced", "Unsubscribed"]);
+      expect(titles).toEqual(["Campaign Email Bounced", "Campaign Email Sent", "Unsubscribed"]);
+    });
+
+    it("body fills once; sent is logged once; every reply with its own id is kept (batch and one-at-a-time alike)", async () => {
+      const person = { source: "quickicp", externalId: "body-person", fullName: "Bo Dee", email: "bo@body.com" };
+      const ev = (messageId: string, event: string, extra: object = {}) => ({ source: "email_tool", messageId, contact: person, subject: "Hi Bo", event, occurredAt: "2026-10-01T10:00:00Z", ...extra });
+      const events = async (messageId: string) =>
+        (await seed.query(`select title, detail, external_id from crm_timeline_events where metadata->>'messageId' = $1 order by external_id`, [messageId])).rows;
+
+      // Batch path.
+      await brain("/email-events", [ev("b-1", "sent", { bodyHtml: "<p>First</p>" }), ev("b-1", "sent", { bodyHtml: "<p>Second</p>" })]);
+      await brain("/email-events", [ev("b-1", "sent", { bodyHtml: "<p>Third</p>" })]);
+      await brain("/email-events", [ev("b-1", "replied", { replyText: "Yes", eventId: "r-1" }), ev("b-1", "replied", { replyText: "Yes", eventId: "r-1" })]);
+      await brain("/email-events", [ev("b-1", "replied", { replyText: "Also this", eventId: "r-2" }), ev("b-1", "replied", { replyText: "No id: dropped" })]);
+      expect(await one(`select body_html, reply_text from crm_email_activities where external_id = 'b-1'`)).toEqual({ body_html: "<p>First</p>", reply_text: "Yes" });
+      expect(await events("b-1")).toEqual([
+        { title: "Replied to Campaign Email", detail: "Yes", external_id: "reply:r-1" },
+        { title: "Replied to Campaign Email", detail: "Also this", external_id: "reply:r-2" },
+        { title: "Campaign Email Sent", detail: "Hi Bo", external_id: "sent:b-1" },
+      ]);
+
+      // One-at-a-time path (the batch's fallback): same rules.
+      const { upsertEmailEvent } = await import("../../src/services/brain.service.js");
+      const one1 = async (item: object) => upsertEmailEvent(seed, ws, item as Parameters<typeof upsertEmailEvent>[2]);
+      await one1(ev("s-1", "sent", { bodyHtml: "<p>First</p>" }));
+      await one1(ev("s-1", "sent", { bodyHtml: "<p>Second</p>" }));
+      await one1(ev("s-1", "replied", { replyText: "Yes" }));
+      await one1(ev("s-1", "replied", { replyText: "Again, no id" }));
+      await one1(ev("s-1", "replied", { replyText: "Later", eventId: "r-9" }));
+      expect(await one(`select body_html from crm_email_activities where external_id = 's-1'`)).toEqual({ body_html: "<p>First</p>" });
+      expect(await events("s-1")).toEqual([
+        { title: "Replied to Campaign Email", detail: "Later", external_id: "reply:r-9" },
+        { title: "Replied to Campaign Email", detail: "Yes", external_id: "reply:s-1" },
+        { title: "Campaign Email Sent", detail: "Hi Bo", external_id: "sent:s-1" },
+      ]);
     });
 
     it("follows a merged contact to its target", async () => {

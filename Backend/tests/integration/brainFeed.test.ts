@@ -85,7 +85,7 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       create table public.brain_feed_emails (
         id uuid primary key, customer text not null, campaign_id uuid, campaign_name text, step integer, subject text,
         to_email text, enrollment_id uuid, sent_at timestamptz, opened_at timestamptz, bounced_at timestamptz, bounce_type text,
-        created_at timestamptz not null, updated_at timestamptz not null);
+        created_at timestamptz not null, updated_at timestamptz not null, body_html text);
       create table public.brain_feed_email_outcomes (
         id uuid primary key, customer text not null, campaign_id uuid, enrollment_id uuid, kind text, occurred_at timestamptz,
         email text, reply_subject text, reply_text text, created_at timestamptz not null, updated_at timestamptz not null);
@@ -318,9 +318,9 @@ describe("brain feed reader: companies and people (PGlite)", () => {
     async function sent(n: number, to: string, extra: { opened?: string; bounced?: string; bounceType?: string } = {}, at = "2026-10-10T09:00:00Z") {
       await seed.query(
         `insert into brain_feed_emails (id, customer, campaign_id, campaign_name, step, subject, to_email, enrollment_id, sent_at,
-           opened_at, bounced_at, bounce_type, created_at, updated_at)
-         values ($1, 'acme-key', $2, 'October outreach', 1, 'Quick question', $3, $4, $5, $6, $7, $8, $5, $5)`,
-        [uuid(n), CAMPAIGN, to, enrollment(n), at, extra.opened ?? null, extra.bounced ?? null, extra.bounceType ?? null],
+           opened_at, bounced_at, bounce_type, created_at, updated_at, body_html)
+         values ($1, 'acme-key', $2, 'October outreach', 1, 'Quick question', $3, $4, $5, $6, $7, $8, $5, $5, $9)`,
+        [uuid(n), CAMPAIGN, to, enrollment(n), at, extra.opened ?? null, extra.bounced ?? null, extra.bounceType ?? null, `<div><p>Hello ${n}</p><p>Bye</p></div>`],
       );
     }
     async function outcome(n: number, enrollmentNo: number, kind: string, email: string, replyText: string | null = null, at = "2026-10-11T09:00:00Z") {
@@ -382,6 +382,49 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       expect(await runFor(ws, "acme-key", "emails")).toMatchObject({ read: 0 });
       expect(await runFor(ws, "acme-key", "email_outcomes")).toMatchObject({ read: 0 });
       expect(await count(`select count(*) n from crm_email_activities where workspace_id = $1`, [ws])).toBe(before);
+    });
+
+    const emailEvents = (title: string) =>
+      seed.query(`select contact_id, detail, external_id, metadata->>'messageId' as message_id from crm_timeline_events
+                   where workspace_id = $1 and event_kind = 'email' and title = $2 order by occurred_at, external_id`, [ws, title]).then((r) => r.rows);
+
+    it("keeps the sent body and logs each sent email once on the timeline", async () => {
+      expect((await activity(1)).body_html).toBe("<div><p>Hello 1</p><p>Bye</p></div>");
+      const sentEvents = await emailEvents("Campaign Email Sent");
+      expect(sentEvents).toHaveLength(5);
+      expect(sentEvents[0]).toMatchObject({ detail: "Quick question", external_id: `sent:${uuid(1)}`, message_id: uuid(1) });
+    });
+
+    it("keeps every reply: a second reply to the same email is its own event, the first text stays on the email", async () => {
+      await outcome(5, 1, "REPLIED", "neha@redwood.in", "Actually, Tuesday is better.", "2026-10-12T09:00:00Z");
+      expect(await runFor(ws, "acme-key", "email_outcomes")).toMatchObject({ read: 1, failed: 0 });
+      expect((await activity(1)).reply_text).toBe("Yes, let's talk on Monday.");
+      const replies = (await emailEvents("Replied to Campaign Email")).filter((r) => r.message_id === uuid(1));
+      expect(replies.map((r) => r.detail)).toEqual(["Yes, let's talk on Monday.", "Actually, Tuesday is better."]);
+    });
+
+    it("re-reading everything (bookmarks cleared, as 024b does) fills bodies and duplicates nothing", async () => {
+      const timeline = () => count(`select count(*) n from crm_timeline_events where workspace_id = $1`, [ws]);
+      const before = await timeline();
+      // A row written before 024 has no body: the re-read fills it, and never overwrites one.
+      await seed.query(`update crm_email_activities set body_html = null where workspace_id = $1 and external_id = $2`, [ws, uuid(2)]);
+      await seed.query(`update brain_feed_emails set body_html = '<p>changed</p>' where id = $1`, [uuid(1)]);
+      await seed.query(`delete from crm_brain_feed_cursors where workspace_id = $1 and feed in ('emails', 'email_outcomes')`, [ws]);
+      expect(await runFor(ws, "acme-key", "emails")).toMatchObject({ read: 5, created: 0, failed: 0 });
+      expect(await runFor(ws, "acme-key", "email_outcomes")).toMatchObject({ read: 5, created: 0, failed: 0 });
+      expect(await timeline()).toBe(before);
+      expect((await activity(2)).body_html).toBe("<div><p>Hello 2</p><p>Bye</p></div>");
+      expect((await activity(1)).body_html).toBe("<div><p>Hello 1</p><p>Bye</p></div>");
+    });
+
+    it("the contact's email list shows the body as plain text and every reply", async () => {
+      const { listEmailActivities } = await import("../../src/services/calls.service.js");
+      const neha = await contactByEmail("neha@redwood.in");
+      const list = await listEmailActivities(seed, ws, neha.id);
+      const first = list.find((e) => e.subject === "Quick question" && e.status === "replied" && e.bodyText)!;
+      expect(first.bodyText).toBe("Hello 1\n\nBye");
+      expect(first.replies.map((r) => r.text)).toEqual(["Yes, let's talk on Monday.", "Actually, Tuesday is better."]);
+      expect(JSON.stringify(list)).not.toContain("<p>");
     });
   });
 });

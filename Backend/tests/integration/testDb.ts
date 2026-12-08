@@ -13,7 +13,7 @@ export const MIGRATIONS_DIR =fileURLToPath(new URL("../../../Supabase/migrations
  */
 export const crmMigrationFiles = () =>
   readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith(".sql") && !/_brain_feed_(views|calls_[a-z_]+)\.sql$/.test(f))
+    .filter((f) => f.endsWith(".sql") && !/_brain_feed_(views|calls_[a-z_]+|emails_[a-z_]+)\.sql$/.test(f))
     .sort();
 
 // Stand-ins for what the shared Supabase project already has. Columns match the real

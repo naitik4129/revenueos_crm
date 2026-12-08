@@ -304,6 +304,9 @@ Enums, functions, indexes and constraints are `crm_*` too (e.g. `crm_deal_outcom
 19. `018_brain_feed_views.sql` — six read-only views `public.brain_feed_*` (campaigns, companies, people, calls, emails, email_outcomes) over the brain, Quickhowl and Email Tool tables; `SELECT` to `crm_app` only. Applied 2026-10-22.
 20. `019_crm_brain_feed_cursors.sql` — `crm_brain_feed_cursors` (feed reader bookmarks). Applied 2026-10-22.
 21. `023_crm_call_client_refs.sql` — read-only view `public.crm_call_client_refs` (project_id, client_reference = `revenueos_brain_accounts.calls_client_reference`, else `brain_customer_key`; blanks = missing) for call recordings; owned by postgres, `SELECT` to `crm_app` only. **Not applied yet.**
+22. `024_crm_email_body.sql` — `crm_email_activities.body_html` (the sent campaign email's HTML; the API returns it only as plain text `bodyText`, never HTML). **Not applied yet.**
+23. `024a_brain_feed_emails_body.sql` — `brain_feed_emails` gets `body_html` (`messages.content_body_html`) as its last column. **Not applied yet.**
+24. `024b_brain_feed_emails_backfill.sql` — run **after** the backend that reads `body_html` is live: keys the existing reply timeline events (`email_tool` / `reply:<outcome id>`) and clears the `emails` / `email_outcomes` bookmarks so the next pass re-reads everything (bodies fill, one "Campaign Email Sent" event per email keyed `sent:<message id>`, no duplicates). **Not applied yet.** Every reply is its own timeline event (keyed by its `recipient_outcomes` id); `reply_text` on the email row stays the first reply.
 
 Plus `000_platform_grants.sql` (crm_app role; approved by the human 2026-10-22; **run 2026-10-22** as Supabase migration `crm_000_platform_grants`). The first run (schema `crm`) is recorded as `crm_000`..`crm_013`; the `public.crm_*` layout is applied as `crm_v2_<file name>` (000 stays as it is: the role is the same).
 

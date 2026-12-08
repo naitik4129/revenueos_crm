@@ -64,7 +64,7 @@ vi.mock("@/store", () => ({
   }),
 }));
 
-import { ContactDetailPage } from "./contact-detail-page";
+import { ContactDetailPage, EmailRow } from "./contact-detail-page";
 
 afterEach(() => {
   cleanup();
@@ -103,6 +103,42 @@ describe("ContactDetailPage", () => {
       "mailto:asha@acme.test",
     );
     expect(screen.getByRole("button", { name: "Meeting (Needs an open deal)" })).toBeDisabled();
+  });
+
+  it("shows the sent email as collapsed plain text and every reply", () => {
+    const { container } = render(
+      <EmailRow
+        email={{
+          id: "e1",
+          subject: "Quick question",
+          status: "replied",
+          sentAt: "2026-10-10T09:00:00Z",
+          bodyText: "Hi Asha,\n\n<b>not markup</b>",
+          replyText: "Yes",
+          repliedAt: "2026-10-11T09:00:00Z",
+          replies: [
+            { at: "2026-10-11T09:00:00Z", text: "Yes" },
+            { at: "2026-10-12T09:00:00Z", text: "Monday works" },
+          ],
+        }}
+      />,
+    );
+    const details = container.querySelector("details")!;
+    expect(details).not.toHaveAttribute("open");
+    expect(screen.getByText("Show email")).toBeInTheDocument();
+    // Shown as text: the tag is visible, nothing is rendered as HTML.
+    expect(details.querySelector("b")).toBeNull();
+    expect(details).toHaveTextContent("<b>not markup</b>");
+    expect(screen.getByText("Yes")).toBeInTheDocument();
+    expect(screen.getByText("Monday works")).toBeInTheDocument();
+  });
+
+  it("falls back to the stored first reply when there is no reply list", () => {
+    render(
+      <EmailRow email={{ id: "e2", status: "replied", replyText: "Old reply", replies: [] }} />,
+    );
+    expect(screen.getByText("Old reply")).toBeInTheDocument();
+    expect(screen.queryByText("Show email")).not.toBeInTheDocument();
   });
 
   it("enables Meeting when the contact has an open deal", async () => {

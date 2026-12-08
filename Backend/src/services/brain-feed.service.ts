@@ -150,7 +150,7 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
   // /email-events intake takes them (status only moves up; each event time is kept from first sight).
   emails: spec<z.infer<typeof emailEventItem>>({
     view: "brain_feed_emails",
-    columns: "campaign_id, campaign_name, step, subject, to_email, sent_at, opened_at, bounced_at, bounce_type",
+    columns: "campaign_id, campaign_name, step, subject, to_email, sent_at, opened_at, bounced_at, bounce_type, body_html",
     schema: emailEventItem,
     toItem: () => {
       throw new Error("emails use toItems");
@@ -164,6 +164,7 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
         campaignName: str(r.campaign_name),
         step: r.step === null || r.step === undefined ? undefined : Number(r.step),
         subject: str(r.subject),
+        bodyHtml: str(r.body_html),
       };
       const at = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v));
       const items: unknown[] = [{ ...base, event: "sent", occurredAt: at(r.sent_at) }];
@@ -192,6 +193,8 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
       event: ({ REPLIED: "replied", UNSUBSCRIBED: "unsubscribed", HARD_BOUNCE: "bounced", COMPLAINT: "unsubscribed" } as Record<string, string>)[String(r.kind)] ?? "invalid",
       occurredAt: r.occurred_at instanceof Date ? r.occurred_at.toISOString() : String(r.occurred_at),
       replyText: r.kind === "REPLIED" ? str(r.reply_text) : null,
+      // One outcome per reply: its id keeps every reply on the timeline, not only the first.
+      eventId: String(r.id),
     }),
     handle: upsertEmailEvent,
     bulk: bulk.bulkEmailEvents,

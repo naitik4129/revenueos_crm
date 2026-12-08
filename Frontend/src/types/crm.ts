@@ -278,6 +278,10 @@ export interface EmailActivity {
   subject?: string;
   status: EmailStatus;
   replyText?: string;
+  /** The email as sent, as plain text (the HTML is never sent to the browser). */
+  bodyText?: string;
+  /** Every reply to this email, oldest first. */
+  replies: { at: string; text?: string }[];
   sentAt?: string;
   deliveredAt?: string;
   openedAt?: string;

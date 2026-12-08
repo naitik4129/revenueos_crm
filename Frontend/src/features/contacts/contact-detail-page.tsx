@@ -616,7 +616,13 @@ function CallRow({ call, contactId }: { call: ContactCall; contactId: string }) 
   );
 }
 
-function EmailRow({ email }: { email: EmailActivity }) {
+export function EmailRow({ email }: { email: EmailActivity }) {
+  // Older rows (and the brain API without reply ids) only have the first reply.
+  const replies = email.replies.length
+    ? email.replies
+    : email.replyText
+      ? [{ at: email.repliedAt ?? "", text: email.replyText }]
+      : [];
   return (
     <div className="border-b py-3 last:border-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -641,14 +647,22 @@ function EmailRow({ email }: { email: EmailActivity }) {
           .filter(Boolean)
           .join(" · ")}
       </div>
-      {email.replyText && (
-        <p className="mt-1 whitespace-pre-wrap rounded bg-muted/60 p-2 text-sm">
-          <span className="block pb-1 text-xs text-muted-foreground">
-            Reply, {fmtDateTime(email.repliedAt)}
-          </span>
-          {email.replyText}
-        </p>
+      {email.bodyText && (
+        <details className="mt-1 text-xs">
+          <summary className="cursor-pointer text-muted-foreground">Show email</summary>
+          <p className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap rounded bg-muted/60 p-2 text-sm">
+            {email.bodyText}
+          </p>
+        </details>
       )}
+      {replies.map((reply, i) => (
+        <p key={i} className="mt-1 whitespace-pre-wrap rounded bg-muted/60 p-2 text-sm">
+          <span className="block pb-1 text-xs text-muted-foreground">
+            Reply, {fmtDateTime(reply.at || undefined)}
+          </span>
+          {reply.text}
+        </p>
+      ))}
     </div>
   );
 }

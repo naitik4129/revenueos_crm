@@ -97,6 +97,10 @@ export const emailEventItem = z.object({
   event: z.enum(EMAIL_EVENTS),
   occurredAt: timestamp,
   replyText: z.string().max(100_000).nullable().optional(),
+  /** The email's HTML body as sent (shown in the CRM as plain text only). */
+  bodyHtml: z.string().max(1_000_000).nullable().optional(),
+  /** Id of this one event (e.g. one reply): each reply with its own id is kept; without, only the first. */
+  eventId: externalId.optional(),
 });
 
 export const handoverItem = z.object({
@@ -462,12 +466,13 @@ export async function upsertEmailEvent(db: Queryable, workspaceId: string, item:
   const row = (
     await db.query<{ id: string }>(
       `insert into crm_email_activities
-        (workspace_id, contact_id, external_source, external_id, campaign_ref, campaign_name, step, subject, status, reply_text, ${at})
-       values ($1, $2, 'email_tool', $3, $4, $5, $6, $7, $8, $9, $10)
+        (workspace_id, contact_id, external_source, external_id, campaign_ref, campaign_name, step, subject, status, reply_text, ${at}, body_html)
+       values ($1, $2, 'email_tool', $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (workspace_id, external_source, external_id) where external_id is not null
        do update set status = greatest(crm_email_activities.status, excluded.status),
                      ${at} = coalesce(crm_email_activities.${at}, excluded.${at}),
                      reply_text = coalesce(crm_email_activities.reply_text, excluded.reply_text),
+                     body_html = coalesce(crm_email_activities.body_html, excluded.body_html),
                      campaign_ref = coalesce(crm_email_activities.campaign_ref, excluded.campaign_ref),
                      campaign_name = coalesce(crm_email_activities.campaign_name, excluded.campaign_name),
                      step = coalesce(crm_email_activities.step, excluded.step),
@@ -484,6 +489,7 @@ export async function upsertEmailEvent(db: Queryable, workspaceId: string, item:
         item.event,
         item.event === "replied" ? item.replyText ?? null : null,
         item.occurredAt,
+        item.bodyHtml || null,
       ],
     )
   ).rows[0]!;
@@ -492,19 +498,46 @@ export async function upsertEmailEvent(db: Queryable, workspaceId: string, item:
   if (item.event === "unsubscribed") await setEmailChannel(db, contact.id, "unsubscribed", "Unsubscribed from a campaign email");
   if (item.event === "bounced") await setEmailChannel(db, contact.id, "permanent_bounce", "Campaign email bounced");
 
-  const firstTime = !before?.seen;
-  if (firstTime && (item.event === "replied" || item.event === "bounced" || item.event === "unsubscribed")) {
-    const titles = { replied: "Replied to Campaign Email", bounced: "Campaign Email Bounced", unsubscribed: "Unsubscribed" } as const;
+  const event = emailTimelineEvent(item, !before?.seen);
+  if (event) {
     await addTimelineEvent(db, {
       contactId: contact.id,
       kind: "email",
-      title: titles[item.event],
-      detail: item.event === "replied" ? item.replyText || item.subject || null : item.campaignName || item.subject || null,
+      title: event.title,
+      detail: event.detail,
       occurredAt: new Date(item.occurredAt),
+      metadata: event.metadata,
+      external: event.external_id ? { source: "email_tool", id: event.external_id } : undefined,
+      skipIfRecorded: true,
       ...BRAIN_ACTOR,
     });
   }
   return { status: (before ? "updated" : "created") as Status, id: row.id };
+}
+
+const EMAIL_EVENT_TITLES: Partial<Record<z.infer<typeof emailEventItem>["event"], string>> = {
+  sent: "Campaign Email Sent",
+  replied: "Replied to Campaign Email",
+  bounced: "Campaign Email Bounced",
+  unsubscribed: "Unsubscribed",
+};
+
+/**
+ * The timeline event an email event makes, if any (both write paths). Sent: once per email, keyed
+ * `sent:<messageId>`. Replied: keyed `reply:<eventId>`, so every reply with its own id is kept (without
+ * one, only the first, keyed by the message). Bounced / unsubscribed: the first time only, unkeyed.
+ * A keyed event that is already there is skipped, so reading the same row again adds nothing.
+ */
+export function emailTimelineEvent(item: z.infer<typeof emailEventItem>, firstTime: boolean) {
+  const title = EMAIL_EVENT_TITLES[item.event];
+  if (!title) return null;
+  const metadata = { messageId: item.messageId };
+  if (item.event === "sent") return { title, detail: item.subject || item.campaignName || null, metadata, external_id: `sent:${item.messageId}` };
+  if (item.event === "replied") {
+    if (!firstTime && !item.eventId) return null;
+    return { title, detail: item.replyText || item.subject || null, metadata, external_id: `reply:${item.eventId ?? item.messageId}` };
+  }
+  return firstTime ? { title, detail: item.campaignName || item.subject || null, metadata, external_id: null } : null;
 }
 
 /** Never downgrades an unsubscribe to a bounce. */
