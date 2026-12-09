@@ -13,7 +13,13 @@
 --                          that mailbox, + the workspace's status / sending restriction. No address, no credential.
 --
 -- WhatsApp phones need no view: the brain already reads public.whatsapp_devices (client_reference = customer).
--- Run as postgres, after 027.
+--
+-- Also: service_role gets SELECT back on public.crm_feed_contacts / crm_feed_deals (020's views). 020 granted it,
+-- but crm_secure_objects() (001) revokes service_role from EVERY crm_* view each time a migration calls it, so the
+-- brain's "already handled in the CRM" filter (fail-open) has been reading nothing.
+-- ORDER: run after 027 AND after 026 (026 calls crm_secure_objects()). Any later migration that calls
+-- crm_secure_objects() removes this grant again: re-run the access block at the end of this file after it.
+-- Run as postgres.
 
 begin;
 
@@ -52,11 +58,12 @@ select ws.customer, w.id as workspace_id, w.status as workspace_status, w.sendin
   left join public.mailboxes m on m.workspace_id = w.id;
 
 -- Access: the brain reads via the Data API (service_role); nobody else (see 020, 027) ------------------
+-- Read-only: SELECT only. The two crm_feed_* views already exist (020); owner and grants are set the same way.
 do $$
 declare
   v text;
 begin
-  foreach v in array array['brain_call_pace', 'brain_email_mailboxes'] loop
+  foreach v in array array['brain_call_pace', 'brain_email_mailboxes', 'crm_feed_contacts', 'crm_feed_deals'] loop
     execute format('alter view public.%I owner to postgres', v);
     execute format('revoke all on public.%I from public, anon, authenticated, crm_app', v);
     execute format('grant select on public.%I to service_role', v);
