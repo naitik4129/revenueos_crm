@@ -321,6 +321,8 @@ Enums, functions, indexes and constraints are `crm_*` too (e.g. `crm_deal_outcom
 26. `026_crm_whatsapp_activities.sql` — `crm_whatsapp_activities` + the three WhatsApp feed names in `crm_brain_feed_cursors` (contains `drop constraint`: the MCP refuses it, run in the SQL Editor). **Not applied yet.**
 27. `027_brain_results_views.sql` — read-only views `brain_results_campaigns` / `brain_results_lead` / `brain_results_campaign` / `brain_dnc` for the brain (results per campaign and lead, one do-not-contact list); owned by postgres, `SELECT` to `service_role` only (not `crm_app`). **Applied 2026-12-09**; checks in `Supabase/checks/027_check_brain_results_views.sql` (passed: service_role only, no duplicate campaign, no deal credited twice, 77 email bounce blocks).
 
+28. `028_brain_sending_facts.sql` — read-only views `brain_call_pace` (real call attempt + gap per customer from `voice.calls` of the brain's campaigns) and `brain_email_mailboxes` (the customer's email-tool mailboxes: states, age, ACTIVE safety hold, workspace restriction) for the brain's weekly capacity; owned by postgres, `SELECT` to `service_role` only. **Not applied yet.** Checks in `Supabase/checks/028_check_brain_sending_facts.sql`.
+
 Plus `000_platform_grants.sql` (crm_app role; approved by the human 2026-10-22; **run 2026-10-22** as Supabase migration `crm_000_platform_grants`). The first run (schema `crm`) is recorded as `crm_000`..`crm_013`; the `public.crm_*` layout is applied as `crm_v2_<file name>` (000 stays as it is: the role is the same).
 
 ## Open items
