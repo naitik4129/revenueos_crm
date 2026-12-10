@@ -323,6 +323,8 @@ Enums, functions, indexes and constraints are `crm_*` too (e.g. `crm_deal_outcom
 
 28. `028_brain_sending_facts.sql` — read-only views `brain_call_pace` (real call attempt + gap per customer from `voice.calls` of the brain's campaigns) and `brain_email_mailboxes` (the customer's email-tool mailboxes: states, age, ACTIVE safety hold, workspace restriction) for the brain's weekly capacity; owned by postgres, `SELECT` to `service_role` only. Also gives `service_role` `SELECT` back on `crm_feed_contacts` / `crm_feed_deals` (020 granted it, but `crm_secure_objects()` revokes service_role from every `crm_*` view each time it runs): run **after 026**, and re-run 028's access block after any later migration that calls `crm_secure_objects()`. **Applied 2026-12-09**; checks in `Supabase/checks/028_check_brain_sending_facts.sql`.
 
+29. `029_crm_secure_objects_feed_views.sql` — `crm_secure_objects()` now grants `service_role` `SELECT` back on every `crm_feed_*` view right after its revoke, so later migrations no longer strip the brain's read access (028's manual re-grant is no longer needed). `brain_*` views never match `crm\_%` and were never touched. Ends by calling the function once. **Not applied yet.** The PGlite tests skip 027 and 028 (they read brain tables the stand-ins lack).
+
 Plus `000_platform_grants.sql` (crm_app role; approved by the human 2026-10-22; **run 2026-10-22** as Supabase migration `crm_000_platform_grants`). The first run (schema `crm`) is recorded as `crm_000`..`crm_013`; the `public.crm_*` layout is applied as `crm_v2_<file name>` (000 stays as it is: the role is the same).
 
 ## Open items

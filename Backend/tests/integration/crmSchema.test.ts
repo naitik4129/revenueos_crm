@@ -63,6 +63,20 @@ describe("crm schema (PGlite)", () => {
     expect(leaks.rows).toEqual([]);
   });
 
+  it("keeps service_role SELECT (only) on crm_feed_* and brain_* views after crm_secure_objects() runs again", async () => {
+    await pool.query(`select public.crm_secure_objects()`);
+    const views = await pool.query<{ name: string; sel: boolean; write: boolean; anon: boolean }>(
+      `select c.relname as name, has_table_privilege('service_role', c.oid, 'select') sel,
+              has_table_privilege('service_role', c.oid, 'insert, update, delete') write,
+              has_table_privilege('anon', c.oid, 'select') or has_table_privilege('authenticated', c.oid, 'select') anon
+         from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relkind = 'v' and (c.relname like 'crm\\_feed\\_%' or c.relname like 'brain\\_results\\_%')
+        order by 1`,
+    );
+    expect(views.rows.map((v) => v.name)).toEqual(expect.arrayContaining(["crm_feed_contacts", "crm_feed_deals"]));
+    for (const v of views.rows) expect(v).toEqual({ name: v.name, sel: true, write: false, anon: false });
+  });
+
   it("enforces case-insensitive email, one open deal per contact, and same-workspace links", async () => {
     await expect(
       pool.query(`insert into crm_contacts (workspace_id, first_name, email) values ($1, 'Dup', 'ANN@x.com')`, [w1]),

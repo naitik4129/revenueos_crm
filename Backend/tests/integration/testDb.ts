@@ -7,13 +7,13 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 export const MIGRATIONS_DIR =fileURLToPath(new URL("../../../Supabase/migrations", import.meta.url));
 
 /**
- * The CRM's own migrations, in order. 018, 021 and 022 (brain_feed_* views) read the brain's,
+ * The CRM's own migrations, in order. 018, 021, 022 (brain_feed_* views), 027 and 028 (brain_* views) read the brain's,
  * Quickhowl's, the voice platform's and the Email Tool's tables, which the stand-ins below do not
  * have, so they are left out here (019, the CRM's feed bookmarks, stays).
  */
 export const crmMigrationFiles = () =>
   readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith(".sql") && !/_brain_feed_(views|whatsapp|calls_[a-z_]+|emails_[a-z_]+)\.sql$/.test(f))
+    .filter((f) => f.endsWith(".sql") && !/_brain_(feed_(views|whatsapp|calls_[a-z_]+|emails_[a-z_]+)|results_views|sending_facts)\.sql$/.test(f))
     .sort();
 
 // Stand-ins for what the shared Supabase project already has. Columns match the real
