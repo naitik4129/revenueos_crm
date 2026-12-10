@@ -627,7 +627,7 @@ export async function applyHandover(
     ...BRAIN_ACTOR,
   });
 
-  // The owner is told; with no owner every active salesperson member is (admins never get notifications).
+  // The owner is told; with none, the workspace's salespeople (platform project owner + members); else admins.
   await notifyOwnerOrMembers(db, {
     workspaceId,
     ownerId: owner,
@@ -637,6 +637,7 @@ export async function applyHandover(
     detail: item.summary.slice(0, 500),
     kind: "success",
     href: `/deals/${dealId}`,
+    what: "hot lead",
   });
   return { status, id: dealId };
 }

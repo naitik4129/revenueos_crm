@@ -33,7 +33,7 @@ import {
   type ItemResult,
 } from "./brain.service.js";
 import { getDealOr404, updateDeal } from "./deals.service.js";
-import { notifyOwnerOrMembers } from "./notifications.service.js";
+import { notifyOwnerOrMembers, projectOwnerOf } from "./notifications.service.js";
 import { cancelOpenTasksForDeal, createTask } from "./tasks.service.js";
 import { addTimelineEvent, BRAIN_ACTOR } from "./timeline.service.js";
 import * as wa from "./whatsapp-feed.service.js";
@@ -359,7 +359,9 @@ async function qualify(db: Queryable, workspaceId: string, item: Parameters<type
   await cancelOpenTasksForDeal(db, null, dealId, "Superseded by positive call outcome", stale);
   const open = await db.query(`select 1 from crm_tasks where deal_id = $1 and status = 'open' and task_type = 'schedule_meeting'`, [dealId]);
   if (!open.rows[0]) {
-    const task = await createTask(db, BRAIN_ACTOR, ws.workspaceId, { dealId, ownerId: deal.owner_id, type: "schedule_meeting", title: "Schedule discovery meeting", dueAt: addDaysIso(1) });
+    // No deal owner (and so no default owner): the platform project owner gets the task.
+    const ownerId = deal.owner_id ?? (await projectOwnerOf(db, ws.workspaceId));
+    const task = await createTask(db, BRAIN_ACTOR, ws.workspaceId, { dealId, ownerId, type: "schedule_meeting", title: "Schedule discovery meeting", dueAt: addDaysIso(1) });
     await remindLater(db, task.id);
   }
   return dealId;
@@ -423,7 +425,7 @@ async function hotLead(db: Queryable, workspaceId: string, item: z.infer<typeof 
   });
   const task = await createTask(db, BRAIN_ACTOR, workspaceId, {
     ...(ctx.deal_id ? { dealId: ctx.deal_id } : { contactId }),
-    ownerId: ctx.deal_owner ?? ctx.contact_owner ?? ctx.default_owner,
+    ownerId: ctx.deal_owner ?? ctx.contact_owner ?? ctx.default_owner ?? (await projectOwnerOf(db, workspaceId)),
     type: "follow_up",
     title: "Follow up: replied 'not now'",
     dueAt: addDaysIso(WARM_FOLLOW_UP_DAYS),
@@ -434,7 +436,7 @@ async function hotLead(db: Queryable, workspaceId: string, item: z.infer<typeof 
 
 /**
  * The hot-lead reminder: every open task whose remind_after has passed and that was never reminded gets ONE
- * notification (the owner; with none, every salesperson member). Runs after each feed pass.
+ * notification (the owner; with none, the workspace's salespeople; else admins). Runs after each feed pass.
  */
 export async function remindOpenTasks(now: Date = new Date()): Promise<number> {
   return withTransaction(async (db) => {
@@ -456,6 +458,7 @@ export async function remindOpenTasks(now: Date = new Date()): Promise<number> {
         detail: `"${t.title}" has been open for ${REMIND_AFTER_HOURS} hours.`,
         kind: "warning",
         href: t.deal_id ? `/deals/${t.deal_id}` : `/contacts/${t.contact_id}`,
+        what: "hot lead",
       });
     }
     return due.length;

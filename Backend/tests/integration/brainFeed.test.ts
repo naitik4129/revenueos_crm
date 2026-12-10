@@ -607,4 +607,70 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       expect(reminders.rows.every((r) => r.recipient_id === sam)).toBe(true);
     });
   });
+
+  describe("notification recipients (platform-driven access, 031)", () => {
+    const user = async (email: string, role?: "admin" | "salesperson") => {
+      const id = (await one(`insert into auth.users (email) values ($1) returning id`, [email])).id as string;
+      await seed.query(`insert into public.revenueos_profiles (id, full_name, email) values ($1, $2, $2)`, [id, email]);
+      if (role) await seed.query(`insert into crm_profiles (id, role) values ($1, $2)`, [id, role]);
+      return id;
+    };
+    const ownedProject = async (key: string, owner: string) =>
+      (await one(`insert into public.revenueos_projects (customer_name, brain_customer_key, owner_id) values ($1, $1, $2) returning id`, [key, owner])).id as string;
+    const hot = (id: string, customer: string, contactId: string, at: string) =>
+      seed.query(
+        `insert into brain_hot_leads (id, customer, channel, campaign_ref, label, contact_id, reply_text, at, updated_at)
+         values ($1, $2, 'email', 'camp-9', 'interested', $3, 'Call me', $4, $4) on conflict (id) do update set updated_at = excluded.updated_at`,
+        [id, customer, contactId, at],
+      );
+    const notes = (contactId: string) =>
+      seed.query(`select recipient_id, title from crm_notifications where contact_id = $1 order by recipient_id`, [contactId]).then((r) => r.rows);
+    const contactIn = async (workspaceId: string, email: string) =>
+      (await one(`insert into crm_contacts (workspace_id, first_name, email) values ($1, 'Lead', $2) returning id`, [workspaceId, email])).id as string;
+
+    it("an owner set = only the owner is told", async () => {
+      const lead = await contactIn(ws, "owned@hotlead.test");
+      const told = await (await import("../../src/services/notifications.service.js")).notifyOwnerOrMembers(
+        (await import("../../src/db.js")).pool,
+        { workspaceId: ws, ownerId: sam, contactId: lead, dealId: null, title: "T", detail: "D", kind: "info", href: "/x" },
+      );
+      expect(told).toBe(1);
+      expect(await notes(lead)).toEqual([{ recipient_id: sam, title: "T" }]);
+    });
+
+    it("no owner, no default owner: the platform project owner gets the task and the notification (+ its salesperson members); a replay adds nothing", async () => {
+      const paula = await user("paula@platform.test"); // platform-only: no crm_profiles row
+      const mike = await user("mike@platform.test");
+      const carla = await user("carla@client.test");
+      const pid = await ownedProject("quickhowl-key", paula);
+      await seed.query(`insert into public.revenueos_project_members (project_id, user_id, role) values ($1, $2, 'salesperson'), ($1, $3, 'client')`, [pid, mike, carla]);
+      const qws = await workspace("Quickhowl", pid);
+      const robin = await contactIn(qws, "robin@hotlead.test");
+      await hot("q1:email:camp-9:r:1", "quickhowl-key", robin, "2026-12-10T09:00:00Z");
+      expect(await runFor(qws, "quickhowl-key", "hot_leads")).toMatchObject({ read: 1, created: 1, failed: 0 });
+      expect(await one(`select owner_id from crm_deals where contact_id = $1`, [robin])).toEqual({ owner_id: null });
+      expect(await openTasks("contact_id = $1", [robin])).toMatchObject([{ task_type: "schedule_meeting", owner_id: paula }]);
+      expect(await notes(robin)).toEqual(
+        [paula, mike].sort().map((id) => ({ recipient_id: id, title: "New qualified handover" })),
+      );
+      await hot("q1:email:camp-9:r:1", "quickhowl-key", robin, "2026-12-10T10:00:00Z");
+      expect(await runFor(qws, "quickhowl-key", "hot_leads")).toMatchObject({ read: 1, created: 0, failed: 0 });
+      expect(await notes(robin)).toHaveLength(2);
+    });
+
+    it("nobody to tell (project owned by an admin, no members): every admin gets 'Unassigned hot lead' and a warning is logged", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const ada = await user("ada@motm.test", "admin");
+      const nws = await workspace("Raj Multitech 2", await ownedProject("raj-key", ada));
+      const vaishali = await contactIn(nws, "vaishali@hotlead.test");
+      await hot("r1:email:camp-9:v:1", "raj-key", vaishali, "2026-12-10T09:00:00Z");
+      expect(await runFor(nws, "raj-key", "hot_leads")).toMatchObject({ read: 1, created: 1, failed: 0 });
+      const admins = await seed.query(`select recipient_id, title from crm_notifications where workspace_id = $1`, [nws]);
+      expect(admins.rows).toContainEqual({ recipient_id: ada, title: "Unassigned hot lead: no owner or salesperson for Raj Multitech 2" });
+      expect(admins.rows.every((r) => r.title.startsWith("Unassigned hot lead"))).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Raj Multitech 2: no owner or salesperson"));
+      // The admin-owned project gives no assignee either.
+      expect(await openTasks("contact_id = $1", [vaishali])).toMatchObject([{ owner_id: null }]);
+    });
+  });
 });

@@ -306,6 +306,7 @@ async function notifyTemplateSkip(db: Queryable, action: ScheduledActionRow, pro
     detail: `${step} was not sent to ${info.contact}. ${problem === "missing" ? "Set a template on that step." : "Switch the template back on, or pick another."} The run carried on.`,
     kind: "warning",
     href: `/deals/${action.deal_id}`,
+    what: "workflow alert",
   });
 }
 

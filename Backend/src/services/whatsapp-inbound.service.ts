@@ -3,6 +3,7 @@ import { withTransaction } from "../db.js";
 import { jidToPhoneE164 } from "../domain/phone.js";
 import { addTimelineEvent, SYSTEM_ACTOR } from "./timeline.service.js";
 import { advanceLifecycle } from "./contacts.service.js";
+import { notifyOwnerOrMembers } from "./notifications.service.js";
 import { isStopReply, OPT_OUT_CONFIRMATION, stopAutomationOnReply } from "./whatsapp-safety.service.js";
 
 function messageTime(message: WAMessage) {
@@ -89,21 +90,20 @@ export async function processInboundUpsert(
           ...SYSTEM_ACTOR,
         });
 
-        const owners = new Set([...deals.rows.map((d) => d.owner_id), contact.owner_id].filter((o): o is string => Boolean(o)));
-        for (const owner of owners) {
-          await db.query(
-            `insert into crm_notifications (workspace_id, recipient_id, contact_id, deal_id, title, detail, kind, href)
-             select $1, p.id, $3, $4, 'WhatsApp reply received', $5, $6, $7 from crm_profiles p where p.id = $2 and p.is_active and p.role = 'salesperson'`,
-            [
-              workspaceId,
-              owner,
-              contact.id,
-              deals.rows[0]?.id ?? null,
-              count > 1 ? "Automation stopped for several contacts sharing this number." : "Automation was switched to manual.",
-              count > 1 ? "warning" : "info",
-              `/contacts/${contact.id}`,
-            ],
-          );
+        // Every owner is told; with none, the workspace's salespeople (else admins).
+        const owners = [...new Set([...deals.rows.map((d) => d.owner_id), contact.owner_id].filter((o): o is string => Boolean(o)))];
+        for (const owner of owners.length ? owners : [null]) {
+          await notifyOwnerOrMembers(db, {
+            workspaceId,
+            ownerId: owner,
+            contactId: contact.id,
+            dealId: deals.rows[0]?.id ?? null,
+            title: "WhatsApp reply received",
+            detail: count > 1 ? "Automation stopped for several contacts sharing this number." : "Automation was switched to manual.",
+            kind: count > 1 ? "warning" : "info",
+            href: `/contacts/${contact.id}`,
+            what: "WhatsApp reply",
+          });
         }
       }
 
