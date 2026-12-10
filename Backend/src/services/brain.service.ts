@@ -573,7 +573,13 @@ async function handoverOwner(db: Queryable, workspaceId: string, ownerEmail: str
  * Qualified handover: reuses the contact's open deal, else reopens its parked (nurture) deal,
  * else creates one. Idempotent by the handover's own external id (kept on its timeline event).
  */
-export async function applyHandover(db: Queryable, workspaceId: string, item: z.infer<typeof handoverItem>) {
+/** item.source is only the idempotency key's namespace (timeline external_source): the API's sources, or the feed's own
+ * (e.g. 'brain_hot_lead' for a labelled reply). */
+export async function applyHandover(
+  db: Queryable,
+  workspaceId: string,
+  item: Omit<z.infer<typeof handoverItem>, "source"> & { source: string },
+) {
   const done = await db.query<{ deal_id: string | null }>(
     `select deal_id from crm_timeline_events where workspace_id = $1 and external_source = $2 and external_id = $3`,
     [workspaceId, item.source, item.externalId],

@@ -98,6 +98,9 @@ describe("brain feed reader: companies and people (PGlite)", () => {
         received_at timestamptz, reply_to_id text, created_at timestamptz not null, updated_at timestamptz not null);
       create table public.brain_feed_whatsapp_opt_outs (
         id text primary key, customer text not null, phone text, reply_to_id text, created_at timestamptz not null, updated_at timestamptz not null);
+      create table public.brain_hot_leads (
+        id text primary key, customer text not null, channel text, campaign_ref text, label text, objection text,
+        contact_id uuid, quickicp_id text, email text, phone text, reply_text text, at timestamptz, updated_at timestamptz not null);
     `);
     feed = await import("../../src/services/brain-feed.service.js");
     ws = await workspace("Acme Client", await project("acme-key"));
@@ -534,6 +537,74 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       ]);
       expect(list[1]!.replyToId).toBe(list[0]!.id);
       expect(list[0]!.readAt).toBe("2026-12-01T09:05:00.000Z");
+    });
+  });
+
+  describe("hot leads (030: replies the brain's monitor labelled)", () => {
+    const hot = (id: string, fields: Record<string, unknown>, at = "2026-12-10T09:00:00Z") =>
+      seed.query(
+        `insert into brain_hot_leads (id, customer, channel, campaign_ref, label, contact_id, quickicp_id, email, phone, reply_text, at, updated_at)
+         values ($1, 'acme-key', $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+         on conflict (id) do update set updated_at = excluded.updated_at`,
+        [id, fields.channel ?? "email", fields.campaign ?? "camp-1", fields.label, fields.contactId ?? null, fields.quickicpId ?? null,
+          fields.email ?? null, fields.phone ?? null, fields.reply ?? null, at],
+      );
+    const counts = async (contactId: string) => ({
+      deals: await count(`select count(*) as n from crm_deals where contact_id = $1`, [contactId]),
+      tasks: await count(`select count(*) as n from crm_tasks where contact_id = $1 and status = 'open'`, [contactId]),
+      notes: await count(`select count(*) as n from crm_notifications where contact_id = $1`, [contactId]),
+    });
+    let nina: string;
+    let omar: string;
+
+    beforeAll(async () => {
+      const add = async (first: string, email: string) =>
+        (await one(`insert into crm_contacts (workspace_id, first_name, email) values ($1, $2, $3) returning id`, [ws, first, email])).id as string;
+      nina = await add("Nina", "nina@hotlead.test");
+      omar = await add("Omar", "omar@hotlead.test");
+    });
+
+    it("an interested reply = one deal at Meeting Scheduling, one task for the salesperson, one notification", async () => {
+      await hot("t1:email:camp-1:a:1", { label: "interested", contactId: nina, email: "nina@hotlead.test", reply: "Yes, let's talk next week" });
+      expect(await runFor(ws, "acme-key", "hot_leads")).toMatchObject({ read: 1, created: 1, failed: 0 });
+      const deal = await one(`select stage, outcome, owner_id from crm_deals where contact_id = $1`, [nina]);
+      expect(deal).toMatchObject({ stage: "meeting_scheduling", outcome: "open", owner_id: sam });
+      expect(await openTasks("contact_id = $1", [nina])).toMatchObject([{ task_type: "schedule_meeting", owner_id: sam }]);
+      expect(await counts(nina)).toEqual({ deals: 1, tasks: 1, notes: 1 });
+      const n = await one(`select recipient_id, title, detail from crm_notifications where contact_id = $1`, [nina]);
+      expect(n).toMatchObject({ recipient_id: sam, title: "New qualified handover" });
+      expect(n.detail).toContain("let's talk next week");
+    });
+
+    it("a replay (the monitor re-saves, or a second reply in the same campaign) adds nothing", async () => {
+      await hot("t1:email:camp-1:a:1", { label: "interested", contactId: nina }, "2026-12-10T10:00:00Z");
+      await hot("t1:email:camp-1:a:2", { label: "interested", contactId: nina, email: "nina@hotlead.test" }, "2026-12-10T10:00:01Z");
+      expect(await runFor(ws, "acme-key", "hot_leads")).toMatchObject({ read: 2, created: 0, failed: 0 });
+      expect(await counts(nina)).toEqual({ deals: 1, tasks: 1, notes: 1 });
+    });
+
+    it("a warm reply ('not now') = one follow-up task only: no deal, no notification; once", async () => {
+      await hot("t2:email:camp-1:b:1", { label: "not_now", contactId: omar, email: "omar@hotlead.test", reply: "Not now, try in Q2" }, "2026-12-10T11:00:00Z");
+      expect(await runFor(ws, "acme-key", "hot_leads")).toMatchObject({ read: 1, created: 1, failed: 0 });
+      expect(await openTasks("contact_id = $1", [omar])).toMatchObject([{ task_type: "follow_up", owner_id: sam }]);
+      await hot("t2:email:camp-1:b:1", { label: "not_now", contactId: omar }, "2026-12-10T12:00:00Z");
+      await runFor(ws, "acme-key", "hot_leads");
+      expect(await counts(omar)).toEqual({ deals: 0, tasks: 1, notes: 0 });
+    });
+
+    it("a hot-lead task still open after 24 h gets one reminder notification, once", async () => {
+      const later = (hours: number) => new Date(Date.now() + hours * 3_600_000);
+      expect(await feed.remindOpenTasks(later(23))).toBe(0);
+      // Also the meeting tasks of the interested AI calls above (the same qualified path).
+      const waiting = await count(`select count(*) as n from crm_tasks where status = 'open' and remind_after is not null`);
+      expect(await feed.remindOpenTasks(later(25))).toBe(waiting);
+      expect(await feed.remindOpenTasks(later(50))).toBe(0);
+      const reminders = await seed.query(
+        `select contact_id, recipient_id from crm_notifications where title = 'Hot lead still waiting' and contact_id = any($1::uuid[])`,
+        [[nina, omar]],
+      );
+      expect(reminders.rows.map((r) => r.contact_id).sort()).toEqual([nina, omar].sort());
+      expect(reminders.rows.every((r) => r.recipient_id === sam)).toBe(true);
     });
   });
 });

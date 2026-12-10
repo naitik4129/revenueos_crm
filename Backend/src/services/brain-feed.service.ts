@@ -11,7 +11,7 @@
  *    brain data only fills empty fields, contact match order, lifecycle forward only.
  *  - An item the intake refuses is counted and logged; the bookmark still moves past it.
  */
-import type { z } from "zod";
+import { z } from "zod";
 import { addDaysIso, type Queryable } from "../dto.js";
 import { pool, withTransaction } from "../db.js";
 import { PIPELINE_STAGES } from "../domain/enums.js";
@@ -33,13 +33,16 @@ import {
   type ItemResult,
 } from "./brain.service.js";
 import { getDealOr404, updateDeal } from "./deals.service.js";
+import { notifyOwnerOrMembers } from "./notifications.service.js";
 import { cancelOpenTasksForDeal, createTask } from "./tasks.service.js";
 import { addTimelineEvent, BRAIN_ACTOR } from "./timeline.service.js";
 import * as wa from "./whatsapp-feed.service.js";
 
 /** In run order: people link to companies; calls and emails find their contacts; outcomes land on sent emails;
  * WhatsApp replies and opt-outs land on the WhatsApp messages they answer. */
-export const FEEDS = ["companies", "people", "calls", "emails", "email_outcomes", "whatsapp_messages", "whatsapp_inbound", "whatsapp_opt_outs"] as const;
+export const FEEDS = [
+  "companies", "people", "calls", "emails", "email_outcomes", "whatsapp_messages", "whatsapp_inbound", "whatsapp_opt_outs", "hot_leads",
+] as const;
 export type Feed = (typeof FEEDS)[number];
 
 /** Pages a single run may take per workspace and feed; the next run carries on from the bookmark. */
@@ -85,6 +88,22 @@ interface FeedSpec<T> {
 }
 
 const spec = <T>(s: FeedSpec<T>) => s as unknown as FeedSpec<unknown>;
+
+/** A labelled reply from brain_hot_leads (030). */
+const hotLeadItem = z
+  .object({
+    externalId: z.string().min(1),
+    channel: z.enum(["email", "whatsapp"]),
+    campaignRef: z.string().min(1),
+    label: z.enum(["interested", "not_now"]),
+    contactId: z.string().uuid().nullable(),
+    quickicpId: z.string().nullable(),
+    email: z.string().nullable(),
+    phone: z.string().nullable(),
+    replyText: z.string().nullable(),
+    at: z.string().nullable(),
+  })
+  .refine((i) => i.contactId || i.quickicpId || i.email || i.phone, { message: "a hot lead needs a contact" });
 
 const SPECS: Record<Feed, FeedSpec<unknown>> = {
   companies: spec<z.infer<typeof companyItem>>({
@@ -243,6 +262,26 @@ const SPECS: Record<Feed, FeedSpec<unknown>> = {
     toItem: (r) => ({ externalId: String(r.id), replyToId: str(r.reply_to_id), phone: str(r.phone) }),
     handle: wa.upsertWhatsAppOptOut,
   }),
+  // Email / WhatsApp replies the brain's monitor labelled (migration 030): interested -> a deal, as an interested
+  // AI call; not_now (warm) -> one follow-up task. Once per contact + campaign.
+  hot_leads: spec<z.infer<typeof hotLeadItem>>({
+    view: "brain_hot_leads",
+    columns: "channel, campaign_ref, label, contact_id, quickicp_id, email, phone, reply_text, at",
+    schema: hotLeadItem,
+    toItem: (r) => ({
+      externalId: String(r.id),
+      channel: str(r.channel),
+      campaignRef: str(r.campaign_ref),
+      label: str(r.label),
+      contactId: str(r.contact_id),
+      quickicpId: str(r.quickicp_id),
+      email: str(r.email),
+      phone: str(r.phone),
+      replyText: str(r.reply_text),
+      at: iso(r.at),
+    }),
+    handle: hotLead,
+  }),
 };
 
 // --- What an AI call's outcome does (CLAUDE.md "Brain feed": the human's mapping) -------------------
@@ -287,15 +326,30 @@ async function applyCallOutcomes(ws: FeedWorkspace, written: { row: Row; result:
 }
 
 async function interested(db: Queryable, ws: FeedWorkspace, row: Row, callId: string) {
-  const handover = await applyHandover(db, ws.workspaceId, {
+  const dealId = await qualify(db, ws.workspaceId, {
     source: "quickhowl",
     externalId: `call:${row.id}`,
     contact: callContact(row),
     summary: str(row.summary) ?? "Interested on an AI call.",
   });
-  if (handover.status === "unchanged" || !handover.id) return;
+  if (dealId) await db.query(`update crm_calls set deal_id = $2 where id = $1 and deal_id is null`, [callId, dealId]);
+}
+
+/** The hot-lead reminder: a task a hot lead created that is still open after this long gets one notification. */
+export const REMIND_AFTER_HOURS = 24;
+const remindLater = (db: Queryable, taskId: string) =>
+  db.query(`update crm_tasks set remind_after = now() + make_interval(hours => $2) where id = $1`, [taskId, REMIND_AFTER_HOURS]);
+
+/**
+ * A qualified lead (an interested AI call or a reply labelled interested): the handover (reuse / reopen / create the
+ * deal, default owner, notify), stage Meeting Scheduling (never backwards), stale follow-ups cancelled, one
+ * "Schedule discovery meeting" task (reminded after 24 h). Once per key: returns the deal id when it ran now.
+ */
+async function qualify(db: Queryable, workspaceId: string, item: Parameters<typeof applyHandover>[2]): Promise<string | null> {
+  const handover = await applyHandover(db, workspaceId, item);
+  if (handover.status === "unchanged" || !handover.id) return null;
   const dealId = handover.id;
-  await db.query(`update crm_calls set deal_id = $2 where id = $1 and deal_id is null`, [callId, dealId]);
+  const ws = { workspaceId };
 
   const deal = await getDealOr404(db, ws.workspaceId, dealId);
   if (PIPELINE_STAGES.indexOf(deal.stage) < MEETING_SCHEDULING) await updateDeal(db, null, ws.workspaceId, dealId, { stage: "meeting_scheduling" });
@@ -305,8 +359,107 @@ async function interested(db: Queryable, ws: FeedWorkspace, row: Row, callId: st
   await cancelOpenTasksForDeal(db, null, dealId, "Superseded by positive call outcome", stale);
   const open = await db.query(`select 1 from crm_tasks where deal_id = $1 and status = 'open' and task_type = 'schedule_meeting'`, [dealId]);
   if (!open.rows[0]) {
-    await createTask(db, BRAIN_ACTOR, ws.workspaceId, { dealId, ownerId: deal.owner_id, type: "schedule_meeting", title: "Schedule discovery meeting", dueAt: addDaysIso(1) });
+    const task = await createTask(db, BRAIN_ACTOR, ws.workspaceId, { dealId, ownerId: deal.owner_id, type: "schedule_meeting", title: "Schedule discovery meeting", dueAt: addDaysIso(1) });
+    await remindLater(db, task.id);
   }
+  return dealId;
+}
+
+// --- Hot leads: replies the brain's monitor labelled (migration 030) ---------------------------------
+
+export const HOT_LEAD_SOURCE = "brain_hot_lead";
+/** shortcut: a warm ('not now') reply is followed up a week later; make it a workspace setting if teams ask. */
+export const WARM_FOLLOW_UP_DAYS = 7;
+
+async function hotLead(db: Queryable, workspaceId: string, item: z.infer<typeof hotLeadItem>): Promise<ItemOutcome> {
+  // The contact the reply came from, if it is in this workspace; else matched like any brain contact.
+  const own = item.contactId
+    ? (await db.query<{ id: string; email: string | null; phone: string | null }>(
+        `select id, email, coalesce(phone_e164, phone) as phone from crm_contacts where id = $1 and workspace_id = $2`,
+        [item.contactId, workspaceId],
+      )).rows[0]
+    : undefined;
+  const contact = {
+    ...(item.quickicpId ? { source: "quickicp" as const, externalId: item.quickicpId } : {}),
+    email: own?.email ?? item.email,
+    phone: own?.phone ?? item.phone,
+  };
+  // Once per contact + campaign, whatever the label or how often the monitor re-saves it.
+  const key = `${item.channel}:${item.campaignRef}:${own?.id ?? item.quickicpId ?? item.email ?? item.phone}`;
+  const said = item.replyText ? `: "${item.replyText.slice(0, 300)}"` : "";
+  if (item.label === "interested") {
+    const dealId = await qualify(db, workspaceId, {
+      source: HOT_LEAD_SOURCE,
+      externalId: `interested:${key}`,
+      contact,
+      summary: `Interested reply (${item.channel === "email" ? "email" : "WhatsApp"} campaign)${said}`,
+    });
+    return { status: dealId ? "created" : "unchanged", id: dealId };
+  }
+
+  const marker = await db.query(
+    `select 1 from crm_timeline_events where workspace_id = $1 and external_source = $2 and external_id = $3`,
+    [workspaceId, HOT_LEAD_SOURCE, `warm:${key}`],
+  );
+  if (marker.rows[0]) return { status: "unchanged", id: null };
+  const contactId = own?.id ?? (await upsertContact(db, workspaceId, contact)).id;
+  const ctx = (
+    await db.query<{ deal_id: string | null; deal_owner: string | null; contact_owner: string | null; default_owner: string | null }>(
+      `select d.id as deal_id, d.owner_id as deal_owner, c.owner_id as contact_owner, w.default_owner_id as default_owner
+         from crm_contacts c join crm_workspaces w on w.id = c.workspace_id
+         left join crm_deals d on d.contact_id = c.id and d.outcome = 'open'
+        where c.id = $1`,
+      [contactId],
+    )
+  ).rows[0]!;
+  await addTimelineEvent(db, {
+    contactId,
+    dealId: ctx.deal_id,
+    kind: "system",
+    title: "Warm Reply (not now)",
+    detail: item.replyText,
+    external: { source: HOT_LEAD_SOURCE, id: `warm:${key}` },
+    ...BRAIN_ACTOR,
+  });
+  const task = await createTask(db, BRAIN_ACTOR, workspaceId, {
+    ...(ctx.deal_id ? { dealId: ctx.deal_id } : { contactId }),
+    ownerId: ctx.deal_owner ?? ctx.contact_owner ?? ctx.default_owner,
+    type: "follow_up",
+    title: "Follow up: replied 'not now'",
+    dueAt: addDaysIso(WARM_FOLLOW_UP_DAYS),
+  });
+  await remindLater(db, task.id);
+  return { status: "created", id: task.id };
+}
+
+/**
+ * The hot-lead reminder: every open task whose remind_after has passed and that was never reminded gets ONE
+ * notification (the owner; with none, every salesperson member). Runs after each feed pass.
+ */
+export async function remindOpenTasks(now: Date = new Date()): Promise<number> {
+  return withTransaction(async (db) => {
+    const due = (
+      await db.query<{ id: string; workspace_id: string; deal_id: string | null; contact_id: string | null; owner_id: string | null; title: string }>(
+        `update crm_tasks set reminded_at = $1
+          where status = 'open' and remind_after is not null and remind_after <= $1 and reminded_at is null
+          returning id, workspace_id, deal_id, contact_id, owner_id, title`,
+        [now.toISOString()],
+      )
+    ).rows;
+    for (const t of due) {
+      await notifyOwnerOrMembers(db, {
+        workspaceId: t.workspace_id,
+        ownerId: t.owner_id,
+        contactId: t.contact_id,
+        dealId: t.deal_id,
+        title: "Hot lead still waiting",
+        detail: `"${t.title}" has been open for ${REMIND_AFTER_HOURS} hours.`,
+        kind: "warning",
+        href: t.deal_id ? `/deals/${t.deal_id}` : `/contacts/${t.contact_id}`,
+      });
+    }
+    return due.length;
+  });
 }
 
 async function callbackRequested(db: Queryable, ws: FeedWorkspace, row: Row, contactId: string) {
@@ -452,5 +605,10 @@ export async function runBrainFeed(opts: { pageSize?: number; log?: (message: st
     }
     results.push({ workspace: ws, feeds });
   }
+  const reminded = await remindOpenTasks().catch((err) => {
+    console.error("[brain-feed] reminders failed:", err);
+    return 0;
+  });
+  if (reminded && opts.log) opts.log(`[brain-feed] ${reminded} hot-lead reminder(s) sent`);
   return results;
 }
