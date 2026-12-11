@@ -74,9 +74,6 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       create table public.brain_feed_companies (
         id bigint primary key, customer text not null, name text, website text, industry text, location text,
         headcount integer, phone text, linkedin_url text, created_at timestamptz not null, updated_at timestamptz not null);
-      create table public.brain_feed_people (
-        id bigint primary key, customer text not null, company_id bigint, full_name text, job_title text, email text,
-        phone text, linkedin_url text, country text, location text, created_at timestamptz not null, updated_at timestamptz not null);
       create table public.brain_feed_calls (
         id uuid primary key, customer text not null, campaign_id uuid, phone text, contact_name text, contact_email text,
         contact_company text, direction text, status text, outcome text, connected boolean not null, started_at timestamptz,

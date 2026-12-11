@@ -25,13 +25,15 @@ import { downloadCsv } from "@/lib/csv";
 import { fmtDate } from "@/lib/format";
 import { label } from "@/lib/labels";
 import { useStoredColumns, useStoredSort } from "@/lib/use-stored-columns";
-import { useContacts, useSession } from "@/store";
+import { useContactResearchCounts, useContacts, useSession } from "@/store";
 import {
   CONTACT_STATUSES,
   LIFECYCLE_STAGES,
+  RESEARCH_LABELS,
   type Contact,
   type ContactStatus,
   type LifecycleStage,
+  type ResearchLabel,
 } from "@/types";
 import { CompanyLink } from "@/features/companies/company-link";
 import { ContactBulkActions } from "./contact-bulk";
@@ -45,8 +47,21 @@ const ALL = "all";
 const UNASSIGNED = "none";
 
 // openDeal: only contacts with an open deal (a nurture deal is not open).
-type Filters = { lifecycle: string; status: string; owner: string; openDeal: boolean };
-const NO_FILTERS: Filters = { lifecycle: ALL, status: ALL, owner: ALL, openDeal: false };
+// research: current research / earlier research / never contacted (derived by the backend).
+type Filters = {
+  lifecycle: string;
+  status: string;
+  owner: string;
+  openDeal: boolean;
+  research: string;
+};
+const NO_FILTERS: Filters = {
+  lifecycle: ALL,
+  status: ALL,
+  owner: ALL,
+  openDeal: false,
+  research: ALL,
+};
 
 // Fixed views are filter presets; the tab is highlighted while the filters still match it.
 const VIEWS: { id: string; label: string; filters: (me?: string) => Filters }[] = [
@@ -132,7 +147,9 @@ export function ContactsPage({ initialView }: { initialView?: string | undefined
   const [filters, setFilters] = useState<Filters>(() =>
     LIFECYCLE_STAGES.includes(initialView as LifecycleStage)
       ? { ...NO_FILTERS, lifecycle: initialView! }
-      : (VIEWS.find((v) => v.id === initialView)?.filters(currentUser?.id) ?? NO_FILTERS),
+      : RESEARCH_LABELS.includes(initialView as ResearchLabel)
+        ? { ...NO_FILTERS, research: initialView! }
+        : (VIEWS.find((v) => v.id === initialView)?.filters(currentUser?.id) ?? NO_FILTERS),
   );
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
@@ -151,12 +168,14 @@ export function ContactsPage({ initialView }: { initialView?: string | undefined
     status: filters.status === ALL ? undefined : (filters.status as ContactStatus),
     ownerId: filters.owner === ALL ? undefined : filters.owner,
     hasOpenDeal: filters.openDeal || undefined,
+    research: filters.research === ALL ? undefined : (filters.research as ResearchLabel),
     sort,
     limit: PAGE_SIZE,
     offset,
   });
   const contacts = data?.data ?? [];
   const total = data?.total ?? 0;
+  const researchCounts = useContactResearchCounts().data;
   // One request for the whole selection (POST /contacts/bulk), owner included.
   const bulk = useContactBulk(
     contacts.filter((c) => selected.includes(c.id)),
@@ -285,6 +304,23 @@ export function ContactsPage({ initialView }: { initialView?: string | undefined
                   options={[
                     [ALL, "Active + DNC"],
                     ...CONTACT_STATUSES.map((s) => [s, label(s)] as const),
+                  ]}
+                />
+                <FilterSelect
+                  label="Research"
+                  value={filters.research}
+                  onChange={(v) => set({ research: v })}
+                  options={[
+                    [ALL, "All research"],
+                    ...RESEARCH_LABELS.map(
+                      (r) =>
+                        [
+                          r,
+                          researchCounts
+                            ? `${label(r)} (${researchCounts[r].toLocaleString()})`
+                            : label(r),
+                        ] as const,
+                    ),
                   ]}
                 />
                 <div className="ml-auto">

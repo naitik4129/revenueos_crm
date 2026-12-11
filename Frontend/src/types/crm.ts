@@ -117,6 +117,10 @@ export const LIFECYCLE_STAGES = [
 ] as const;
 export type LifecycleStage = (typeof LIFECYCLE_STAGES)[number];
 
+/** Where a contact stands against the brain's current research (derived by the backend, never stored). */
+export const RESEARCH_LABELS = ["current_research", "earlier_research", "never_contacted"] as const;
+export type ResearchLabel = (typeof RESEARCH_LABELS)[number];
+
 export const CONTACT_STATUSES = ["active", "do_not_contact", "merged"] as const;
 export type ContactStatus = (typeof CONTACT_STATUSES)[number];
 
@@ -333,6 +337,7 @@ export interface StageCount<S extends string> {
 
 export interface DashboardSummary {
   lifecycleFunnel: StageCount<LifecycleStage>[];
+  contactsByResearch: StageCount<ResearchLabel>[];
   openDealsByStage: StageCount<PipelineStage>[];
   dealsThisMonth: { won: number; lost: number };
   activityThisWeek: {
