@@ -28,7 +28,7 @@ vi.mock("@/store", () => ({
         { stage: "customer", count: 0 },
       ],
       contactsByResearch: [
-        { stage: "current_research", count: 3 },
+        { stage: "current_research", count: 3, notContacted: 1 },
         { stage: "earlier_research", count: 2 },
         { stage: "never_contacted", count: 5 },
       ],
@@ -115,7 +115,9 @@ describe("DashboardPage", () => {
 
   it("counts contacts by research label, each linking to the filtered contacts list", async () => {
     await renderPage();
-    expect(screen.getByText("Contacts by research")).toBeInTheDocument();
+    // 5 never contacted + 1 in the current research not contacted yet.
+    expect(screen.getByText("Contacts by research · 6 not yet contacted")).toBeInTheDocument();
+    expect(screen.getByText("· 1 not yet contacted")).toBeInTheDocument();
     const never = screen.getByRole("img", { name: "Never Contacted: 5 of 10" });
     expect((never.firstChild as HTMLElement).style.width).toBe("50%");
     expect(never.closest("a")).toHaveAttribute("href", "/contacts?view=never_contacted");

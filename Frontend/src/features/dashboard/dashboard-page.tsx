@@ -47,6 +47,11 @@ export function DashboardPage() {
   const month = summary.dealsThisMonth;
   const decided = month.won + month.lost;
   const lifecycleTotal = summary.lifecycleFunnel.reduce((n, s) => n + s.count, 0);
+  // Not contacted yet, in all: never contacted + those in the current research not contacted yet.
+  const notContacted = summary.contactsByResearch.reduce(
+    (n, s) => n + (s.stage === "never_contacted" ? s.count : (s.notContacted ?? 0)),
+    0,
+  );
   const openStages = summary.openDealsByStage.filter((s) => s.count > 0);
   const openTotal = openStages.reduce((n, s) => n + s.count, 0);
 
@@ -119,7 +124,9 @@ export function DashboardPage() {
             )}
           </Panel>
 
-          <Panel title="Contacts by research">
+          <Panel
+            title={`Contacts by research · ${notContacted.toLocaleString()} not yet contacted`}
+          >
             {lifecycleTotal === 0 ? (
               <Empty text="No contacts yet." to="/contacts" cta="Go to contacts" />
             ) : (
@@ -218,6 +225,11 @@ function Bars({
                 />
               </span>
               <span className="num w-9 text-right text-sm font-medium">{item.count}</span>
+              {item.notContacted != null && (
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  · {item.notContacted.toLocaleString()} not yet contacted
+                </span>
+              )}
               <span className="num w-9 text-right text-xs text-muted-foreground">
                 {percent(item.count, total)}
               </span>

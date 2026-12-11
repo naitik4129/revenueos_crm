@@ -317,7 +317,11 @@ export function ContactsPage({ initialView }: { initialView?: string | undefined
                         [
                           r,
                           researchCounts
-                            ? `${label(r)} (${researchCounts[r].toLocaleString()})`
+                            ? `${label(r)} (${researchCounts[r].toLocaleString()}${
+                                r === "current_research" && researchCounts.currentNotContacted
+                                  ? ` · ${researchCounts.currentNotContacted.toLocaleString()} not yet contacted`
+                                  : ""
+                              })`
                             : label(r),
                         ] as const,
                     ),

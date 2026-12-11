@@ -333,6 +333,8 @@ export interface CrmTimelineEvent {
 export interface StageCount<S extends string> {
   stage: S;
   count: number;
+  /** Current research only: of those, not called, emailed or WhatsApped yet. */
+  notContacted?: number;
 }
 
 export interface DashboardSummary {
