@@ -112,6 +112,7 @@ vi.mock("@/store", () => {
     useDashboard: () => ({
       summary: {
         lifecycleFunnel: [],
+        contactsByResearch: [],
         openDealsByStage: [],
         dealsThisMonth: { won: 0, lost: 0 },
         activityThisWeek: { aiCalls: 0, humanCalls: 0, emailsSent: 0, emailsReplied: 0 },

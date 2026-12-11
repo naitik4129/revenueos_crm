@@ -251,22 +251,34 @@ export const researchLabelSql = (c: string) => `(case
       join brain_feed_people p on p.customer = pr.brain_customer_key
        and p.id = case when r.external_id ~ '^[0-9]{1,18}$' then r.external_id::bigint end
      where r.contact_id = ${c}.id and r.source = 'quickicp') then 'current_research'
-  when exists (select 1 from crm_calls x where x.contact_id = ${c}.id)
-    or exists (select 1 from crm_email_activities x where x.contact_id = ${c}.id and x.sent_at is not null)
-    or exists (select 1 from crm_whatsapp_activities x where x.contact_id = ${c}.id and x.direction = 'outbound')
-    then 'earlier_research'
+  when ${contactedSql(c)} then 'earlier_research'
   else 'never_contacted' end)`;
 
+/** Called, emailed (sent) or WhatsApped (outbound) at least once. */
+const contactedSql = (c: string) => `(exists (select 1 from crm_calls x where x.contact_id = ${c}.id)
+    or exists (select 1 from crm_email_activities x where x.contact_id = ${c}.id and x.sent_at is not null)
+    or exists (select 1 from crm_whatsapp_activities x where x.contact_id = ${c}.id and x.direction = 'outbound'))`;
+
+export type ResearchCounts = Record<ResearchLabel, number> & {
+  /** Of current_research, the contacts not called, emailed or WhatsApped yet. */
+  currentNotContacted: number;
+};
+
 /** How many contacts (merged ones left out) carry each research label. */
-export async function researchCounts(db: Queryable, workspaceId: string): Promise<Record<ResearchLabel, number>> {
-  const { rows } = await db.query<{ label: ResearchLabel; n: number }>(
-    `select ${researchLabelSql("c")} as label, count(*)::int as n
+export async function researchCounts(db: Queryable, workspaceId: string): Promise<ResearchCounts> {
+  const { rows } = await db.query<{ label: ResearchLabel; n: number; not_contacted: number }>(
+    `select ${researchLabelSql("c")} as label, count(*)::int as n,
+            count(*) filter (where not ${contactedSql("c")})::int as not_contacted
        from crm_contacts c where c.workspace_id = $1 and c.status <> 'merged' group by 1`,
     [workspaceId],
   );
   const counts = Object.fromEntries(RESEARCH_LABELS.map((l) => [l, 0])) as Record<ResearchLabel, number>;
-  for (const r of rows) counts[r.label] = r.n;
-  return counts;
+  let currentNotContacted = 0;
+  for (const r of rows) {
+    counts[r.label] = r.n;
+    if (r.label === "current_research") currentNotContacted = r.not_contacted;
+  }
+  return { ...counts, currentNotContacted };
 }
 
 export interface ListContactsFilters {

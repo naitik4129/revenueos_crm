@@ -46,7 +46,11 @@ export async function getDashboardSummary(db: Queryable, workspaceId: string) {
 
   return {
     lifecycleFunnel: LIFECYCLE_STAGES.map((stage) => ({ stage, count: countOf(lifecycle.rows, stage) })),
-    contactsByResearch: RESEARCH_LABELS.map((stage) => ({ stage, count: research[stage] })),
+    contactsByResearch: RESEARCH_LABELS.map((stage) => ({
+      stage,
+      count: research[stage],
+      ...(stage === "current_research" ? { notContacted: research.currentNotContacted } : {}),
+    })),
     openDealsByStage: PIPELINE_STAGES.map((stage) => ({ stage, count: countOf(stages.rows, stage) })),
     dealsThisMonth: { won: c.won, lost: c.lost },
     activityThisWeek: { aiCalls: c.ai_calls, humanCalls: c.human_calls, emailsSent: c.emails_sent, emailsReplied: c.emails_replied },

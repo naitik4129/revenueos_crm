@@ -646,7 +646,10 @@ export const backend = {
       get<Paged<Contact>>(query("/contacts", { ...params }), signal),
     get: (id: string, signal?: AbortSignal) => get<Contact>(`/contacts/${id}`, signal),
     researchCounts: (signal?: AbortSignal) =>
-      get<Record<ResearchLabel, number>>("/contacts/research-counts", signal),
+      get<Record<ResearchLabel, number> & { currentNotContacted: number }>(
+        "/contacts/research-counts",
+        signal,
+      ),
     create: (input: ContactInput & { createDeal?: boolean }) =>
       send<Contact>("POST", "/contacts", input),
     update: (id: string, input: ContactInput) => send<Contact>("PATCH", `/contacts/${id}`, input),
