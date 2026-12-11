@@ -119,6 +119,22 @@ export function DashboardPage() {
             )}
           </Panel>
 
+          <Panel title="Contacts by research">
+            {lifecycleTotal === 0 ? (
+              <Empty text="No contacts yet." to="/contacts" cta="Go to contacts" />
+            ) : (
+              <Bars
+                items={summary.contactsByResearch}
+                total={lifecycleTotal}
+                link={(stage, body) => (
+                  <Link to="/contacts" search={{ view: stage }}>
+                    {body}
+                  </Link>
+                )}
+              />
+            )}
+          </Panel>
+
           <Panel title={`Open deals by stage (${openTotal.toLocaleString()})`}>
             {openTotal === 0 ? (
               <Empty text="No open deals." to="/deals" cta="Go to deals" />

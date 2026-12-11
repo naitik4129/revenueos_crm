@@ -51,12 +51,21 @@ contactsRouter.get(
         sort: z.enum(sortValues(contacts.CONTACT_SORTS)).optional(),
         // A nurture (parked) deal is not open.
         hasOpenDeal: z.enum(["true", "false"]).optional(),
+        research: z.enum(contacts.RESEARCH_LABELS).optional(),
         ...page,
       }),
       req.query,
     );
     const { hasOpenDeal, ...rest } = q;
     res.json(await contacts.listContacts(pool, req.workspaceId!, { ...rest, ...(hasOpenDeal ? { hasOpenDeal: hasOpenDeal === "true" } : {}) }));
+  }),
+);
+
+// Before "/:id". Counts per research label (contacts.researchLabelSql), for the list's filter.
+contactsRouter.get(
+  "/research-counts",
+  asyncHandler(async (req, res) => {
+    res.json(await contacts.researchCounts(pool, req.workspaceId!));
   }),
 );
 

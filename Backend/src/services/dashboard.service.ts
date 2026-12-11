@@ -1,5 +1,6 @@
 import type { Queryable } from "../dto.js";
 import { LIFECYCLE_STAGES, PIPELINE_STAGES, type TaskType } from "../domain/enums.js";
+import { RESEARCH_LABELS, researchCounts } from "./contacts.service.js";
 
 // Day/week/month boundaries are Asia/Kolkata calendar periods (weeks start Monday).
 const istStart = (unit: "day" | "week" | "month") => `(date_trunc('${unit}', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata')`;
@@ -39,11 +40,13 @@ export async function getDashboardSummary(db: Queryable, workspaceId: string) {
     `select stage, count(*)::int as count from crm_deals where workspace_id = $1 and outcome = 'open' group by 1`,
     [workspaceId],
   );
+  const research = await researchCounts(db, workspaceId);
   const c = counts.rows[0]!;
   const countOf = (rows: { stage: string; count: number }[], stage: string) => rows.find((r) => r.stage === stage)?.count ?? 0;
 
   return {
     lifecycleFunnel: LIFECYCLE_STAGES.map((stage) => ({ stage, count: countOf(lifecycle.rows, stage) })),
+    contactsByResearch: RESEARCH_LABELS.map((stage) => ({ stage, count: research[stage] })),
     openDealsByStage: PIPELINE_STAGES.map((stage) => ({ stage, count: countOf(stages.rows, stage) })),
     dealsThisMonth: { won: c.won, lost: c.lost },
     activityThisWeek: { aiCalls: c.ai_calls, humanCalls: c.human_calls, emailsSent: c.emails_sent, emailsReplied: c.emails_replied },

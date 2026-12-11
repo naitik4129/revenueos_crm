@@ -20,6 +20,16 @@ export function useContacts(filters: ContactFilters) {
   });
 }
 
+/** Contacts per research label, for the list's filter. Under the contacts key, so it refreshes with them. */
+export function useContactResearchCounts() {
+  const { currentWorkspaceId } = useWorkspace();
+  return useQuery({
+    queryKey: keys.contacts(currentWorkspaceId, { researchCounts: true }),
+    queryFn: ({ signal }) => backend.contacts.researchCounts(signal),
+    enabled: Boolean(currentWorkspaceId),
+  });
+}
+
 /** Header search: the first few contacts matching `search` (empty = no request). */
 export function useContactSearch(search: string) {
   const { currentWorkspaceId } = useWorkspace();

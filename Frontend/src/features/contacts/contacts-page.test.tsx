@@ -46,6 +46,7 @@ vi.mock("@/store", () => ({
     users: [{ id: "u-sam", name: "Sam" }],
     currentUser: { id: "u-me", name: "Me", role: calls.role, initials: "ME" },
   }),
+  useContactResearchCounts: () => ({ data: undefined }),
   useContacts: (params: Record<string, unknown>) => {
     calls.list.push(params);
     return {

@@ -233,9 +233,46 @@ export const CONTACT_SORTS: Record<string, string[]> = {
   created: ["c.created_at"],
 };
 
+/**
+ * Where a contact stands against the brain's research, derived at read time (nothing is stored):
+ *   current_research = linked to a person in the workspace customer's current QuickICP list (brain_feed_people)
+ *   earlier_research = not in the current list, but called, emailed or WhatsApped before
+ *   never_contacted  = neither: no call, no sent email, no sent WhatsApp
+ * Every contact has exactly one.
+ */
+export const RESEARCH_LABELS = ["current_research", "earlier_research", "never_contacted"] as const;
+export type ResearchLabel = (typeof RESEARCH_LABELS)[number];
+
+export const researchLabelSql = (c: string) => `(case
+  when exists (
+    select 1 from crm_external_refs r
+      join crm_workspaces w on w.id = ${c}.workspace_id
+      join revenueos_projects pr on pr.id = w.platform_project_id
+      join brain_feed_people p on p.customer = pr.brain_customer_key
+       and p.id = case when r.external_id ~ '^[0-9]{1,18}$' then r.external_id::bigint end
+     where r.contact_id = ${c}.id and r.source = 'quickicp') then 'current_research'
+  when exists (select 1 from crm_calls x where x.contact_id = ${c}.id)
+    or exists (select 1 from crm_email_activities x where x.contact_id = ${c}.id and x.sent_at is not null)
+    or exists (select 1 from crm_whatsapp_activities x where x.contact_id = ${c}.id and x.direction = 'outbound')
+    then 'earlier_research'
+  else 'never_contacted' end)`;
+
+/** How many contacts (merged ones left out) carry each research label. */
+export async function researchCounts(db: Queryable, workspaceId: string): Promise<Record<ResearchLabel, number>> {
+  const { rows } = await db.query<{ label: ResearchLabel; n: number }>(
+    `select ${researchLabelSql("c")} as label, count(*)::int as n
+       from crm_contacts c where c.workspace_id = $1 and c.status <> 'merged' group by 1`,
+    [workspaceId],
+  );
+  const counts = Object.fromEntries(RESEARCH_LABELS.map((l) => [l, 0])) as Record<ResearchLabel, number>;
+  for (const r of rows) counts[r.label] = r.n;
+  return counts;
+}
+
 export interface ListContactsFilters {
   sort?: string;
   hasOpenDeal?: boolean;
+  research?: ResearchLabel;
   search?: string;
   lifecycleStage?: LifecycleStage;
   status?: ContactStatus;
@@ -256,6 +293,7 @@ export async function listContacts(db: Queryable, workspaceId: string, f: ListCo
   if (f.hasOpenDeal !== undefined) {
     where.push(`${f.hasOpenDeal ? "" : "not "}exists (select 1 from crm_deals d where d.contact_id = c.id and d.outcome = 'open')`);
   }
+  if (f.research) where.push(`${researchLabelSql("c")} = $${params.push(f.research)}`);
   if (f.search) {
     const p = `$${params.push(`%${f.search}%`)}`;
     // Full name too, so "Ann Lee" finds Ann Lee.

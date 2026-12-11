@@ -27,6 +27,11 @@ vi.mock("@/store", () => ({
         { stage: "qualified", count: 0 },
         { stage: "customer", count: 0 },
       ],
+      contactsByResearch: [
+        { stage: "current_research", count: 3 },
+        { stage: "earlier_research", count: 2 },
+        { stage: "never_contacted", count: 5 },
+      ],
       openDealsByStage: [],
       dealsThisMonth: { won: 3, lost: 1 },
       activityThisWeek: { aiCalls: 0, humanCalls: 0, emailsSent: 0, emailsReplied: 0 },
@@ -106,6 +111,14 @@ describe("DashboardPage", () => {
     expect(screen.getByText("60%")).toBeInTheDocument();
     expect(screen.getByText("No open deals.")).toBeInTheDocument();
     expect(screen.getByText("Win rate 75% of 4 closed.")).toBeInTheDocument();
+  });
+
+  it("counts contacts by research label, each linking to the filtered contacts list", async () => {
+    await renderPage();
+    expect(screen.getByText("Contacts by research")).toBeInTheDocument();
+    const never = screen.getByRole("img", { name: "Never Contacted: 5 of 10" });
+    expect((never.firstChild as HTMLElement).style.width).toBe("50%");
+    expect(never.closest("a")).toHaveAttribute("href", "/contacts?view=never_contacted");
   });
 
   it("completes a queue task inline; a call task opens its deal", async () => {

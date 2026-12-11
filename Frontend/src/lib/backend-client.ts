@@ -28,6 +28,7 @@ import type {
   PipelineStage,
   Proposal,
   ProposalStatus,
+  ResearchLabel,
   ResponseState,
   Run,
   ScheduledAction,
@@ -285,6 +286,7 @@ export interface ContactFilters extends Page {
   companyId?: string | undefined;
   /** true: only contacts with an open deal; false: only those without. */
   hasOpenDeal?: boolean | undefined;
+  research?: ResearchLabel | undefined;
 }
 export interface ContactInput {
   firstName?: string | undefined;
@@ -643,6 +645,8 @@ export const backend = {
     list: (params?: ContactFilters, signal?: AbortSignal) =>
       get<Paged<Contact>>(query("/contacts", { ...params }), signal),
     get: (id: string, signal?: AbortSignal) => get<Contact>(`/contacts/${id}`, signal),
+    researchCounts: (signal?: AbortSignal) =>
+      get<Record<ResearchLabel, number>>("/contacts/research-counts", signal),
     create: (input: ContactInput & { createDeal?: boolean }) =>
       send<Contact>("POST", "/contacts", input),
     update: (id: string, input: ContactInput) => send<Contact>("PATCH", `/contacts/${id}`, input),

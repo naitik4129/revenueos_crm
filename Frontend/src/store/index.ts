@@ -16,6 +16,7 @@ export {
 export { messageFromError } from "./query";
 export {
   useContacts,
+  useContactResearchCounts,
   useContactSearch,
   useCompanySearch,
   useContactDetail,

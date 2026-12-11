@@ -7,13 +7,13 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 export const MIGRATIONS_DIR =fileURLToPath(new URL("../../../Supabase/migrations", import.meta.url));
 
 /**
- * The CRM's own migrations, in order. 018, 021, 022 (brain_feed_* views), 027, 028 and 030 (brain_* views) read the brain's,
+ * The CRM's own migrations, in order. 018, 021, 022 (brain_feed_* views), 027, 028, 030 and 032 (brain_* views) read the brain's,
  * Quickhowl's, the voice platform's and the Email Tool's tables, which the stand-ins below do not
  * have, so they are left out here (019, the CRM's feed bookmarks, stays).
  */
 export const crmMigrationFiles = () =>
   readdirSync(MIGRATIONS_DIR)
-    .filter((f) => f.endsWith(".sql") && !/_brain_(feed_(views|whatsapp|calls_[a-z_]+|emails_[a-z_]+)|results_views|sending_facts|hot_leads)\.sql$/.test(f))
+    .filter((f) => f.endsWith(".sql") && !/_brain_(feed_(views|whatsapp|calls_[a-z_]+|emails_[a-z_]+)|results_(views|calls)|sending_facts|hot_leads)\.sql$/.test(f))
     .sort();
 
 // Stand-ins for what the shared Supabase project already has. Columns match the real
@@ -51,6 +51,10 @@ export const SUPABASE_STANDINS = `
     added_at timestamptz not null default now(),
     primary key (project_id, user_id)
   );
+  -- Stand-in for the 018 view (QuickICP people): the contacts' research label reads it everywhere.
+  create table public.brain_feed_people (
+    id bigint primary key, customer text not null, company_id bigint, full_name text, job_title text, email text,
+    phone text, linkedin_url text, country text, location text, created_at timestamptz not null, updated_at timestamptz not null);
 `;
 
 export interface TestDb {

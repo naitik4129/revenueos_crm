@@ -149,6 +149,41 @@ describe("dashboard and notifications (PGlite)", () => {
       expect(s2).toMatchObject({ dealsThisMonth: { won: 1, lost: 0 }, activityThisWeek: { aiCalls: 1, humanCalls: 0, emailsSent: 1, emailsReplied: 1 } });
       expect(nonZero(s2.lifecycleFunnel)).toEqual({ qualified: 1, customer: 1 });
     });
+
+    it("labels every contact once against the customer's current research, counts and filters by it", async () => {
+      const project = (await seed.query(`insert into revenueos_projects (brain_customer_key) values ('acme') returning id`)).rows[0].id;
+      const w3 = (await seed.query(`insert into crm_workspaces (name, slug, platform_project_id) values ('Three', 'three', $1) returning id`, [project])).rows[0].id;
+      await seed.query(`insert into crm_workspace_members (workspace_id, user_id) values ($1, $2)`, [w3, sam]);
+      const contact = async (name: string) => (await api("post", "/contacts", { firstName: name, email: `${name}@x.com` }, w3)).body.id as string;
+      const current = await contact("current");
+      const called = await contact("called");
+      const emailed = await contact("emailed");
+      const never = await contact("never");
+      const drafted = await contact("drafted");
+      await seed.query(`insert into brain_feed_people (id, customer, created_at, updated_at) values (10, 'acme', now(), now()), (11, 'other', now(), now())`);
+      const ref = (contactId: string, externalId: string) =>
+        seed.query(`insert into crm_external_refs (workspace_id, contact_id, source, external_id) values ($1, $2, 'quickicp', $3)`, [w3, contactId, externalId]);
+      await ref(current, "10");
+      await ref(called, "11"); // another customer's person: not this workspace's current research
+      await ref(never, "99"); // no longer in the research
+      await ref(drafted, "p-1"); // not a QuickICP number: never matches
+      await seed.query(`insert into crm_calls (workspace_id, contact_id, connected, source) values ($1, $2, false, 'ai')`, [w3, called]);
+      await seed.query(`insert into crm_email_activities (workspace_id, contact_id, sent_at, status) values ($1, $2, now(), 'sent')`, [w3, emailed]);
+
+      const counts = { current_research: 1, earlier_research: 2, never_contacted: 2 };
+      expect((await summary(w3)).contactsByResearch).toEqual([
+        { stage: "current_research", count: 1 },
+        { stage: "earlier_research", count: 2 },
+        { stage: "never_contacted", count: 2 },
+      ]);
+      expect((await api("get", "/contacts/research-counts", undefined, w3)).body).toEqual(counts);
+      const ids = async (label: string) =>
+        (await api("get", `/contacts?research=${label}`, undefined, w3)).body.data.map((c: { id: string }) => c.id).sort();
+      expect(await ids("current_research")).toEqual([current]);
+      expect(await ids("earlier_research")).toEqual([called, emailed].sort());
+      expect(await ids("never_contacted")).toEqual([never, drafted].sort());
+      expect((await api("get", "/contacts?research=old", undefined, w3)).status).toBe(400);
+    });
   });
 
   it("deals.closed_at is set when a deal leaves 'open', moves on re-close, and clears on reopen", async () => {

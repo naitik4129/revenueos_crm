@@ -22,6 +22,7 @@ vi.mock("@/store", () => {
       isLoading: false,
       error: null,
     }),
+    useContactResearchCounts: () => ({ data: undefined }),
     useContacts: () => ({
       data: { data: [], total: 0, limit: 50, offset: 0 },
       isLoading: false,
