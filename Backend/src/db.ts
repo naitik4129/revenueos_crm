@@ -22,6 +22,10 @@ export const pool = new Pool({
   statement_timeout: 15_000,
 });
 
+// Postgres/Supabase may drop idle connections (57P01, 08006). Without a listener pg-pool's 'error'
+// event crashes the process; the pool discards the dead client and reconnects on the next query.
+pool.on("error", (err) => console.warn(`[db] Idle connection dropped (${(err as { code?: string }).code ?? "no code"}): ${err.message}`));
+
 /** pg-pool's error when no connection frees up within connectionTimeoutMillis. */
 export const isPoolTimeout = (err: unknown) => err instanceof Error && err.message === "timeout exceeded when trying to connect";
 /** Postgres cancelled the statement (statement_timeout). */
