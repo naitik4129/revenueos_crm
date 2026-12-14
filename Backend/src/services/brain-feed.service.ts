@@ -335,6 +335,22 @@ async function interested(db: Queryable, ws: FeedWorkspace, row: Row, callId: st
   if (dealId) await db.query(`update crm_calls set deal_id = $2 where id = $1 and deal_id is null`, [callId, dealId]);
 }
 
+/** The hot lead's task: an own product helps the person start (sign-up link), a client's sales team books a meeting. */
+export const hotLeadTaskTitle = (projectType: string | null) =>
+  projectType === "own_product" ? "Help with first search / send sign-up link" : "Schedule discovery meeting";
+
+/** The workspace's platform project type (platform migration 0021); read through to_jsonb so a DB without the column
+ * still works (= client). */
+async function projectTypeOf(db: Queryable, workspaceId: string): Promise<string | null> {
+  const r = await db.query<{ project_type: string | null }>(
+    `select to_jsonb(p) ->> 'project_type' as project_type
+       from crm_workspaces w join public.revenueos_projects p on p.id = w.platform_project_id
+      where w.id = $1`,
+    [workspaceId],
+  );
+  return r.rows[0]?.project_type ?? null;
+}
+
 /** The hot-lead reminder: a task a hot lead created that is still open after this long gets one notification. */
 export const REMIND_AFTER_HOURS = 24;
 const remindLater = (db: Queryable, taskId: string) =>
@@ -361,7 +377,8 @@ async function qualify(db: Queryable, workspaceId: string, item: Parameters<type
   if (!open.rows[0]) {
     // No deal owner (and so no default owner): the platform project owner gets the task.
     const ownerId = deal.owner_id ?? (await projectOwnerOf(db, ws.workspaceId));
-    const task = await createTask(db, BRAIN_ACTOR, ws.workspaceId, { dealId, ownerId, type: "schedule_meeting", title: "Schedule discovery meeting", dueAt: addDaysIso(1) });
+    const title = hotLeadTaskTitle(await projectTypeOf(db, ws.workspaceId));
+    const task = await createTask(db, BRAIN_ACTOR, ws.workspaceId, { dealId, ownerId, type: "schedule_meeting", title, dueAt: addDaysIso(1) });
     await remindLater(db, task.id);
   }
   return dealId;
