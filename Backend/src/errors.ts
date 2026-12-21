@@ -31,6 +31,14 @@ export class AuthenticationError extends AppError {
   }
 }
 
+/** The sign-in could not be checked (Supabase Auth did not answer). Never a 401: the frontend signs the user out on it. */
+export class AuthUnavailableError extends AppError {
+  constructor(message = "Your sign-in could not be checked. Please try again in a few seconds.") {
+    super(503, "auth_unavailable", message);
+    this.name = "AuthUnavailableError";
+  }
+}
+
 export class ForbiddenError extends AppError {
   constructor(message = "Not permitted.") {
     super(403, "forbidden", message);
