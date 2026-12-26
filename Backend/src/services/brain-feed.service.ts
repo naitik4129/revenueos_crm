@@ -308,6 +308,15 @@ const callContact = (r: Row) => ({ fullName: str(r.contact_name), email: str(r.c
 async function applyCallOutcomes(ws: FeedWorkspace, written: { row: Row; result: ItemResult }[]) {
   const failed: { id: string; message: string }[] = [];
   for (const { row, result } of written) {
+    if (result.status !== "created" || !result.id) continue;
+    try {
+      await withTransaction((db) => markAttempt(db, ws, row, result.id!));
+    } catch (err) {
+      console.error(`[brain-feed] workspace ${ws.workspaceId} call ${row.id} (attempt) failed:`, err);
+      failed.push({ id: row.id, message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  for (const { row, result } of written) {
     if (!["interested", "callback_requested", "wrong_number"].includes(String(row.outcome)) || !result.id) continue;
     try {
       await withTransaction(async (db) => {
@@ -482,14 +491,76 @@ export async function remindOpenTasks(now: Date = new Date()): Promise<number> {
   });
 }
 
-async function callbackRequested(db: Queryable, ws: FeedWorkspace, row: Row, contactId: string) {
-  // The marker event makes it once per call (unique workspace + external source + id).
-  const marker = await db.query(
-    `select 1 from crm_timeline_events where workspace_id = $1 and external_source = 'quickhowl' and external_id = $2`,
-    [ws.workspaceId, `callback:${row.id}`],
+// --- Same-week AI call retries (the brain's call_retry.py: not answered -> called again up to 3 times) -----------------
+
+/** AI calls to one contact within this many days are one series of tries. */
+export const TRY_WINDOW_DAYS = 7;
+/** The brain calls a person at most this many times in a series (the first call + 2 retries). */
+export const MAX_AI_TRIES = 3;
+
+/** "AI Call · attempt 2 of 3 (not connected)". The first call keeps its plain title. */
+export function attemptTitle(attempt: number, connected: boolean): string {
+  const of = attempt <= MAX_AI_TRIES ? ` of ${MAX_AI_TRIES}` : "";
+  return `AI Call · attempt ${attempt}${of} (${connected ? "connected" : "not connected"})`;
+}
+
+/**
+ * A new AI call: which try it is for its contact. A try = answered, or rang without an answer (no answer / voicemail);
+ * a call that failed on our side (line / system) is neither, as in the brain, so it is not counted or renamed.
+ * Try 2+: its timeline entry says so. The last try, unanswered with no try answered in the series: one note
+ * "Not reached after 3 AI calls" + one task to call by hand (once per contact per series).
+ */
+async function markAttempt(db: Queryable, ws: FeedWorkspace, row: Row, callId: string) {
+  const tries = (
+    await db.query<{ contact_id: string; connected: boolean; counts: boolean; attempt: number; reached: boolean }>(
+      `select c.contact_id, c.connected, (c.connected or c.ai_outcome in ('no_answer', 'voicemail')) as counts,
+              count(p.id)::int as attempt, coalesce(bool_or(p.connected), false) as reached
+         from crm_calls c
+         left join crm_calls p
+           on p.contact_id = c.contact_id and p.source = 'ai' and p.external_source = 'quickhowl'
+          and coalesce(p.direction, 'outbound') = 'outbound'
+          and p.occurred_at > c.occurred_at - make_interval(days => $2)
+          and (p.occurred_at < c.occurred_at or (p.occurred_at = c.occurred_at and p.id <= c.id))
+          and (p.connected or p.ai_outcome in ('no_answer', 'voicemail'))
+        where c.id = $1
+        group by c.id, c.contact_id, c.connected, c.ai_outcome`,
+      [callId, TRY_WINDOW_DAYS],
+    )
+  ).rows[0];
+  if (!tries?.counts || tries.attempt < 2) return;
+  await db.query(
+    `update crm_timeline_events set title = $2 where related_call_id = $1 and event_kind = 'call' and title like 'AI Call (%'`,
+    [callId, attemptTitle(tries.attempt, tries.connected)],
   );
-  if (marker.rows[0]) return;
-  const ctx = (
+  if (tries.attempt < MAX_AI_TRIES || tries.reached) return;
+  const before = await db.query(
+    `select 1 from crm_timeline_events where contact_id = $1 and external_source = 'quickhowl' and external_id like 'not_reached:%'
+        and occurred_at > now() - make_interval(days => $2)`,
+    [tries.contact_id, TRY_WINDOW_DAYS],
+  );
+  if (before.rows[0]) return;
+  const ctx = await ownerContext(db, tries.contact_id);
+  await addTimelineEvent(db, {
+    contactId: tries.contact_id,
+    dealId: ctx.deal_id,
+    kind: "call",
+    title: `Not reached after ${tries.attempt} AI calls`,
+    detail: `The AI caller tried ${tries.attempt} times (different days and times) and nobody answered. A task was made to call by hand.`,
+    external: { source: "quickhowl", id: `not_reached:${row.id}` },
+    ...BRAIN_ACTOR,
+  });
+  await createTask(db, BRAIN_ACTOR, ws.workspaceId, {
+    ...(ctx.deal_id ? { dealId: ctx.deal_id } : { contactId: tries.contact_id }),
+    ownerId: ctx.deal_owner ?? ctx.contact_owner ?? ctx.default_owner,
+    type: "call",
+    title: `Call manually: not reached by ${tries.attempt} AI calls`,
+    dueAt: nextWorkingDayIst(),
+  });
+}
+
+/** The contact's open deal and who owns the follow-up: the deal's owner, else the contact's, else the workspace default. */
+async function ownerContext(db: Queryable, contactId: string) {
+  return (
     await db.query<{ deal_id: string | null; deal_owner: string | null; contact_owner: string | null; default_owner: string | null }>(
       `select d.id as deal_id, d.owner_id as deal_owner, c.owner_id as contact_owner, w.default_owner_id as default_owner
          from crm_contacts c join crm_workspaces w on w.id = c.workspace_id
@@ -498,6 +569,16 @@ async function callbackRequested(db: Queryable, ws: FeedWorkspace, row: Row, con
       [contactId],
     )
   ).rows[0]!;
+}
+
+async function callbackRequested(db: Queryable, ws: FeedWorkspace, row: Row, contactId: string) {
+  // The marker event makes it once per call (unique workspace + external source + id).
+  const marker = await db.query(
+    `select 1 from crm_timeline_events where workspace_id = $1 and external_source = 'quickhowl' and external_id = $2`,
+    [ws.workspaceId, `callback:${row.id}`],
+  );
+  if (marker.rows[0]) return;
+  const ctx = await ownerContext(db, contactId);
   await addTimelineEvent(db, {
     contactId,
     dealId: ctx.deal_id,

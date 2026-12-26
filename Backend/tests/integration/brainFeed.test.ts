@@ -312,6 +312,51 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       expect(await count(`select count(*) n from crm_notifications where deal_id = $1`, [deal.id])).toBe(1);
     });
 
+    it("same-week retries: each try says its attempt; after 3 unanswered calls one note + one task to call by hand", async () => {
+      const phone = "9000000201";
+      const titles = async () =>
+        (await seed.query(
+          `select t.title from crm_timeline_events t join crm_contacts c on c.id = t.contact_id
+            where c.workspace_id = $1 and c.phone_e164 = '+91' || $2 and t.event_kind = 'call' order by t.occurred_at, t.title`,
+          [ws, phone],
+        )).rows.map((r) => r.title);
+      await call({ phone, name: "Never Answers", outcome: "no_answer", status: "no_answer", connected: false }, "2026-10-12T05:00:00Z");
+      // our side failed (line / system): not a try, never renamed
+      await call({ phone, name: "Never Answers", outcome: "pending", status: "failed", connected: false }, "2026-10-13T11:00:00Z");
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ created: 2, failed: 0 });
+      await call({ phone, name: "Never Answers", outcome: "voicemail", status: "completed", connected: false }, "2026-10-13T11:30:00Z");
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ created: 1, failed: 0 });
+      const contact = await one(`select id from crm_contacts where workspace_id = $1 and phone_e164 = '+919000000201'`, [ws]);
+      expect(await openTasks("contact_id = $1", [contact.id])).toEqual([]);
+      await call({ phone, name: "Never Answers", outcome: "no_answer", status: "no_answer", connected: false }, "2026-10-14T04:00:00Z");
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ created: 1, failed: 0 });
+      expect(await titles()).toEqual([
+        "AI Call (not connected)",
+        "AI Call (not connected)",
+        "AI Call · attempt 2 of 3 (not connected)",
+        "AI Call · attempt 3 of 3 (not connected)",
+        "Not reached after 3 AI calls",
+      ]);
+      expect(await openTasks("contact_id = $1", [contact.id])).toEqual([
+        expect.objectContaining({ task_type: "call", title: "Call manually: not reached by 3 AI calls", owner_id: sam }),
+      ]);
+      // read again: no second note or task
+      await seed.query(`update brain_feed_calls set updated_at = '2026-10-14T06:00:00Z' where phone = $1`, [phone]);
+      await runFor(ws, "acme-key", "calls");
+      expect(await openTasks("contact_id = $1", [contact.id])).toHaveLength(1);
+    });
+
+    it("same-week retries: answered on the 2nd try = 'attempt 2 of 3 (connected)', no note, no task", async () => {
+      const phone = "9000000202";
+      await call({ phone, name: "Second Time", outcome: "no_answer", status: "no_answer", connected: false }, "2026-10-19T05:00:00Z");
+      await call({ phone, name: "Second Time", outcome: "not_interested", connected: true }, "2026-10-20T11:00:00Z");
+      expect(await runFor(ws, "acme-key", "calls")).toMatchObject({ created: 2, failed: 0 });
+      const contact = await one(`select id from crm_contacts where workspace_id = $1 and phone_e164 = '+919000000202'`, [ws]);
+      const titles = (await seed.query(`select title from crm_timeline_events where contact_id = $1 and event_kind = 'call' order by occurred_at`, [contact.id])).rows.map((r) => r.title);
+      expect(titles).toEqual(["AI Call (not connected)", "AI Call · attempt 2 of 3 (connected)"]);
+      expect(await openTasks("contact_id = $1", [contact.id])).toEqual([]);
+    });
+
     it("next working day 10:00 IST skips the weekend (calls)", () => {
       // Friday 2026-10-09 20:00 IST -> Monday 2026-10-12 10:00 IST (04:30 UTC).
       expect(feed.nextWorkingDayIst(new Date("2026-10-09T14:30:00Z"))).toBe("2026-10-12T04:30:00.000Z");
