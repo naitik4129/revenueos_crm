@@ -539,12 +539,27 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       const deal = (await one(`insert into crm_deals (workspace_id, contact_id, automation_mode) values ($1, $2, 'active') returning id`, [ws, ravi.id])).id;
       await waReply(1, 1, "Interested, call me", { phone: "123456789012345" });
       expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 1, created: 1, failed: 0 });
-      const reply = await waRow(`${SRC}:in1`);
+      const reply = await waRow(`in:${SRC}:in1`);
       expect(reply).toMatchObject({ contact_id: ravi.id, direction: "inbound", body: "Interested, call me", status: null, reply_to_id: (await waRow(`${SRC}:1`)).id });
       expect((await byPhone("+919811100001")).lifecycle_stage).toBe("engaged");
       expect(await one(`select automation_mode, response_state from crm_deals where id = $1`, [deal])).toEqual({ automation_mode: "manual", response_state: "responded" });
       expect(await count(`select count(*) n from crm_timeline_events where workspace_id = $1 and external_id = $2`, [ws, `reply:${SRC}:in1`])).toBe(1);
       expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 0 });
+    });
+
+    it("a reply whose tool id is also a sent message's id is still recorded (the tool numbers both from 1)", async () => {
+      const ravi = await byPhone("+919811100001");
+      // The reply's own id is "<source>:2", the same as the second sent message's id.
+      await seed.query(
+        `insert into brain_feed_whatsapp_inbound (id, customer, phone, contact_name, inbound_text, is_stop, received_at, reply_to_id, created_at, updated_at)
+         values ($1, 'acme-key', null, null, 'Call me.', false, $2, $3, $2, $2)`,
+        [`${SRC}:2`, "2026-12-02T09:00:30Z", `${SRC}:1`],
+      );
+      expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 1, created: 1, failed: 0 });
+      expect(await waRow(`in:${SRC}:2`)).toMatchObject({ contact_id: ravi.id, direction: "inbound", body: "Call me." });
+      expect(await waRow(`${SRC}:2`)).toMatchObject({ direction: "outbound", body: "Hello 2" });
+      await seed.query(`delete from crm_whatsapp_activities where external_id = $1`, [`in:${SRC}:2`]);
+      await seed.query(`delete from brain_feed_whatsapp_inbound where id = $1`, [`${SRC}:2`]);
     });
 
     it("STOP opts the WhatsApp channel out, but never over Do Not Contact; a reply to an unknown message fails and is counted", async () => {
@@ -555,7 +570,7 @@ describe("brain feed reader: companies and people (PGlite)", () => {
       expect(await runFor(ws, "acme-key", "whatsapp_inbound")).toMatchObject({ read: 2, created: 1, failed: 1 });
       quiet.mockRestore();
       expect(await waChannel(second.id)).toBe("opted_out");
-      expect((await waRow(`${SRC}:in2`)).is_stop).toBe(true);
+      expect((await waRow(`in:${SRC}:in2`)).is_stop).toBe(true);
 
       const ravi = await byPhone("+919811100001");
       await seed.query(`insert into crm_contact_channels (contact_id, channel, status) values ($1, 'whatsapp', 'do_not_contact')`, [ravi.id]);

@@ -5,6 +5,9 @@
  *    ticks only move forward, each time kept from first sight; contact -> contacted.
  *  - Reply: lands on the contact of the sent message it answers (reply_to_id), even when WhatsApp
  *    hid the sender's number; contact -> engaged, reply stops automation; STOP opts out.
+ *    Its external_id is `in:<view id>`: the tool numbers sent messages and replies separately (both
+ *    "<source>:<n>"), so a reply's bare id is often a sent message's id too, and the unique
+ *    (workspace, source, external_id) skipped the reply without a word (QuickICP Main, 2026-12-29).
  *  - Opt-out: the WhatsApp channel -> opted_out (never over do_not_contact).
  */
 import { z } from "zod";
@@ -78,7 +81,16 @@ export async function upsertWhatsAppSent(db: Queryable, workspaceId: string, ite
   return { status: row.inserted ? "created" : "updated", id: row.id };
 }
 
+/** A reply's external_id: its own space, never a sent message's (see the file comment). */
+export const replyExternalId = (viewId: string) => `in:${viewId}`;
+
 export async function upsertWhatsAppReply(db: Queryable, workspaceId: string, item: z.infer<typeof waReplyItem>): Promise<ItemOutcome> {
+  // Saved before the in: prefix under its bare id: already recorded, never twice.
+  const legacy = await db.query(
+    `select 1 from crm_whatsapp_activities where workspace_id = $1 and external_source = '${WA_SOURCE}' and external_id = $2 and direction = 'inbound'`,
+    [workspaceId, item.externalId],
+  );
+  if (legacy.rowCount) return { status: "unchanged", id: null };
   const parent = (
     await db.query<{ id: string; contact_id: string }>(
       `select id, contact_id from crm_whatsapp_activities where workspace_id = $1 and external_source = '${WA_SOURCE}' and external_id = $2`,
@@ -92,7 +104,7 @@ export async function upsertWhatsAppReply(db: Queryable, workspaceId: string, it
        values ($1, $2, 'inbound', '${WA_SOURCE}', $3, $4, $5, $6, $7)
        on conflict (workspace_id, external_source, external_id) do nothing
        returning id`,
-      [workspaceId, parent.contact_id, item.externalId, parent.id, item.body || null, item.receivedAt, item.isStop],
+      [workspaceId, parent.contact_id, replyExternalId(item.externalId), parent.id, item.body || null, item.receivedAt, item.isStop],
     )
   ).rows[0];
   if (!row) return { status: "unchanged", id: null };
