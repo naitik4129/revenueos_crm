@@ -37,10 +37,12 @@ export function hasClientAccessSql(userIdSql: string): string {
 }
 
 /** A workspace name not already taken (case-insensitive); the platform customer name, suffixed only on a clash. */
-async function uniqueName(db: Queryable, customerName: string, brainKey: string): Promise<string> {
+async function uniqueName(db: Queryable, customerName: string, brainKey: string, exceptId?: string): Promise<string> {
   const base = customerName.trim();
+  // `exceptId`: a workspace being renamed does not clash with its own current name.
   const taken = async (name: string) =>
-    ((await db.query(`select 1 from crm_workspaces where lower(name) = lower($1)`, [name])).rowCount ?? 0) > 0;
+    ((await db.query(`select 1 from crm_workspaces where lower(name) = lower($1) and id is distinct from $2::uuid`, [name, exceptId ?? null]))
+      .rowCount ?? 0) > 0;
   if (!(await taken(base))) return base;
   const withKey = `${base} (${brainKey})`;
   return (await taken(withKey)) ? `${base} (${brainKey.slice(-6)}-${Date.now().toString(36)})` : withKey;
@@ -49,8 +51,10 @@ async function uniqueName(db: Queryable, customerName: string, brainKey: string)
 /**
  * Creates a crm_workspaces row for each platform project the user may see that has none yet (admin:
  * every active project). slug = brain_customer_key (unique per project); name = the customer name,
- * made unique. Steady state inserts nothing (the "missing" query returns empty), so it is cheap to
- * call on every workspace listing.
+ * made unique. Then RENAMES a workspace whose platform project was renamed (Edit project on the platform;
+ * 2026-12-30: "TechNova Solution" stayed "TechNova Solutions" here): a name that is the customer name, or the
+ * customer name with uniqueName's clash suffix, already fits and is left alone. Steady state inserts and renames
+ * nothing (both queries return empty), so it is cheap to call on every workspace listing. The slug never changes.
  */
 export async function ensureWorkspaces(db: Queryable, opts: { userId: string; isAdmin: boolean }): Promise<void> {
   const accessible = opts.isAdmin ? "true" : ownsOrMemberOfProjectSql("pr.id", "$1");
@@ -72,5 +76,23 @@ export async function ensureWorkspaces(db: Queryable, opts: { userId: string; is
        on conflict (platform_project_id) do nothing`,
       [name, project.brain_customer_key, project.id],
     );
+  }
+
+  const renamed = await db.query<{ id: string; customer_name: string; brain_customer_key: string }>(
+    `select w.id, pr.customer_name, pr.brain_customer_key
+       from crm_workspaces w
+       join public.revenueos_projects pr on pr.id = w.platform_project_id
+      where pr.archived_at is null
+        and pr.brain_customer_key is not null
+        and coalesce(trim(pr.customer_name), '') <> ''
+        and ${accessible}
+        and w.name <> trim(pr.customer_name)
+        and w.name <> trim(pr.customer_name) || ' (' || pr.brain_customer_key || ')'
+        and not starts_with(w.name, trim(pr.customer_name) || ' (' || right(pr.brain_customer_key, 6) || '-')`,
+    params,
+  );
+  for (const row of renamed.rows) {
+    const name = await uniqueName(db, row.customer_name, row.brain_customer_key, row.id);
+    await db.query(`update crm_workspaces set name = $1, updated_at = now() where id = $2`, [name, row.id]);
   }
 }

@@ -183,6 +183,32 @@ describe("auth and workspaces (PGlite)", () => {
       const after = await seed.query(`select slug from crm_workspaces where platform_project_id = $1`, [pNew]);
       expect(after.rows[0]?.slug).toBe("acme-xyz");
     });
+
+    it("renames the workspace when the platform project is renamed (slug kept); a clash gets the key suffix", async () => {
+      const mk = async (name: string, key: string) =>
+        (await seed.query(`insert into public.revenueos_projects (owner_id, customer_name, brain_customer_key) values ($1, $2, $3) returning id`, [ids.admin, name, key])).rows[0].id as string;
+      const pRen = await mk("TechNova Solutions", "technova-cb6e03");
+      await get("/api/v1/workspaces", ids.admin);
+      const nameOf = async (id: string) =>
+        (await seed.query(`select name, slug from crm_workspaces where platform_project_id = $1`, [id])).rows[0];
+      expect(await nameOf(pRen)).toEqual({ name: "TechNova Solutions", slug: "technova-cb6e03" });
+
+      // Edit project on the platform: the next listing shows the new name.
+      await seed.query(`update public.revenueos_projects set customer_name = 'TechNova Solution' where id = $1`, [pRen]);
+      const res = await get("/api/v1/workspaces", ids.admin);
+      expect(res.body.data.find((w: { platformProjectId: string }) => w.platformProjectId === pRen)?.name).toBe("TechNova Solution");
+      expect(await nameOf(pRen)).toEqual({ name: "TechNova Solution", slug: "technova-cb6e03" });
+
+      // Renamed to a name another workspace has: the key suffix, and it stays (no rename on every listing).
+      await seed.query(`update public.revenueos_projects set customer_name = 'Two' where id = $1`, [pRen]);
+      await get("/api/v1/workspaces", ids.admin);
+      expect((await nameOf(pRen)).name).toBe("Two (technova-cb6e03)");
+      const before = (await seed.query(`select updated_at from crm_workspaces where platform_project_id = $1`, [pRen])).rows[0].updated_at;
+      await get("/api/v1/workspaces", ids.admin);
+      const again = (await seed.query(`select name, updated_at from crm_workspaces where platform_project_id = $1`, [pRen])).rows[0];
+      expect(again).toEqual({ name: "Two (technova-cb6e03)", updated_at: before });
+      expect((await nameOf(ids.pB)).name).toBe("Two");
+    });
   });
 
   describe("owner picker (/profiles)", () => {
